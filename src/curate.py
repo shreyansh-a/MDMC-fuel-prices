@@ -15,16 +15,17 @@ Values are not otherwise changed (fuel names, outlier prices, stale timestamps
 are reported by src/validate.py, not fixed).
 
 Options mirror src/ingest.py, so the same flags pick the files ingest saved:
-`--date` is the publication date (file name), `--provinces`/`--fvg` select the
+`--date` is the extraction date (raw file name; default: the latest date for
+which all the datasets are in data/), `--provinces`/`--fvg` select the
 filtered files (<dataset>-YYYYMMDD-<PROV_PROV...>.csv). The province suffix is
 kept in the curated file name.
 
 Usage:
-    python src/curate.py                          # today's files
+    python src/curate.py                          # latest files in data/
     python src/curate.py --date 2026-09-24
     python src/curate.py --fvg                    # files from ingest.py --fvg
     python src/curate.py --provinces TS UD --datasets prezzo_alle_8
-    python src/curate.py data/prezzo_alle_8-20261202.csv   # explicit files
+    python src/curate.py data/prezzo_alle_8-20261201.csv   # explicit files
 """
 
 from __future__ import annotations
@@ -37,7 +38,7 @@ import re
 from pathlib import Path
 
 import pandas as pd
-from ingest import DATASETS, FVG_PROVINCES, today_rome
+from ingest import DATASETS, FVG_PROVINCES
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 PREAMBLE = re.compile(r"Estrazione del (\d{4}-\d{2}-\d{2})")
@@ -99,13 +100,27 @@ def raw_paths(
     data_dir: Path | str = DATA_DIR,
     provinces: tuple[str, ...] | list[str] | None = None,
 ) -> list[Path]:
-    """Paths of the raw files ingest.download() saves for the same arguments."""
-    if date is None:
-        date = today_rome()
-    elif isinstance(date, str):
-        date = dt.date.fromisoformat(date)
+    """Paths of the raw files ingest.download() saves for the same arguments.
+
+    With no date, the latest extraction date for which all `datasets` exist.
+    """
+    data_dir = Path(data_dir)
     suffix = "-" + "_".join(sorted({p.strip().upper() for p in provinces})) if provinces else ""
-    return [Path(data_dir) / f"{d}-{date:%Y%m%d}{suffix}.csv" for d in datasets]
+    if date is None:
+        found: dict[str, set[str]] = {}
+        for path in data_dir.glob("*.csv"):
+            m = FILE_NAME.fullmatch(path.stem)
+            if m and (m["suffix"] or "") == suffix:
+                found.setdefault(m["dataset"], set()).add(m["date"])
+        common = set.intersection(*(found.get(d, set()) for d in datasets))
+        if not common:
+            raise FileNotFoundError(
+                f"no {', '.join(datasets)} files{' with suffix ' + suffix if suffix else ''} "
+                f"in {data_dir} (run src/ingest.py with the same options)")
+        return [data_dir / f"{d}-{max(common)}{suffix}.csv" for d in datasets]
+    if isinstance(date, str):
+        date = dt.date.fromisoformat(date)
+    return [data_dir / f"{d}-{date:%Y%m%d}{suffix}.csv" for d in datasets]
 
 
 def curate(path: Path, out_dir: Path | None = None) -> Path:
@@ -133,7 +148,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("files", nargs="*", type=Path, help="explicit raw files (overrides the options)")
     parser.add_argument("--date", type=dt.date.fromisoformat, default=None,
-                        help="publication date YYYY-MM-DD, as in ingest.py (default: today, Rome time)")
+                        help="extraction date YYYY-MM-DD, as in ingest.py (default: latest in data-dir)")
     parser.add_argument("--datasets", nargs="+", choices=DATASETS, default=list(DATASETS))
     parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
     parser.add_argument("--out-dir", type=Path, default=None, help="default: <data-dir>/curated")
@@ -143,7 +158,10 @@ def main() -> None:
     prov.add_argument("--fvg", action="store_const", dest="provinces", const=list(FVG_PROVINCES),
                       help=f"shorthand for --provinces {' '.join(FVG_PROVINCES)}")
     args = parser.parse_args()
-    files = args.files or raw_paths(args.date, args.datasets, args.data_dir, args.provinces)
+    try:
+        files = args.files or raw_paths(args.date, args.datasets, args.data_dir, args.provinces)
+    except FileNotFoundError as e:
+        raise SystemExit(f"Error: {e}")
     missing = [p for p in files if not p.exists()]
     if missing:
         raise SystemExit(f"Error: not found: {', '.join(map(str, missing))} (run src/ingest.py with the same options)")

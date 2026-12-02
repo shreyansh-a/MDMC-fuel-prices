@@ -3,17 +3,20 @@
 Source: https://www.mimit.gov.it/it/open-data/elenco-dataset/carburanti-prezzi-praticati-e-anagrafica-degli-impianti
 Column definitions are in docs/fuel_prices_metadata.md.
 
-`date` is the publication date of the daily files, i.e. the date in the archive
-file names (prezzo_alle_8-YYYYMMDD.csv). Files are published every morning
-around 08:45 Rome time.
+`date` is the extraction date: the date in the file's first line
+("Estrazione del YYYY-MM-DD", prices in force at 08:00 that day) and in the
+archive file names (prezzo_alle_8-YYYYMMDD.csv). The file for day D is
+published the next morning around 08:45 Rome time.
 
-- today (default): downloaded from the live "latest" URLs.
-- past dates: extracted from the quarterly .tar.gz archive
+- latest (default): downloaded from the live "latest" URLs and named by the
+  extraction date in its first line.
+- a given date: extracted from the quarterly .tar.gz archive
   (https://www.mimit.gov.it/it/open-data/elenco-dataset/carburanti-archivio-prezzi).
-  The current quarter is only archived once it ends, so earlier days of the
-  current quarter are not available.
+  The current quarter is only archived once it ends, so for its days only the
+  one in the live file (the latest) is available.
 
-Files are saved unchanged as data/<dataset>-YYYYMMDD.csv.
+Files are saved unchanged as data/<dataset>-YYYYMMDD.csv, YYYYMMDD being the
+extraction date, so live and archived files of the same day have the same name.
 Note: files before 2026-02-10 use ';' as delimiter instead of '|'.
 
 With --provinces (or --fvg for GO PN TS UD) only the rows of stations in those
@@ -24,7 +27,7 @@ filtered on the station IDs of the filtered anagrafica for the same date, which
 is downloaded too if needed.
 
 Usage:
-    python src/ingest.py                      # today
+    python src/ingest.py                      # latest published files
     python src/ingest.py --date 2026-09-24
     python src/ingest.py --date 2026-09-24 --datasets prezzo_alle_8
     python src/ingest.py --fvg                # only GO, PN, TS, UD stations
@@ -35,7 +38,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import email.utils
+import re
 import tarfile
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -50,6 +53,11 @@ ROME = ZoneInfo("Europe/Rome")
 HEADERS = {"User-Agent": "Mozilla/5.0 (fuel-prices-ingest)"}
 TIMEOUT = 60
 FVG_PROVINCES = ("GO", "PN", "TS", "UD")
+PREAMBLE = re.compile(rb"Estrazione del (\d{4}-\d{2}-\d{2})")
+
+
+class ArchiveMissing(RuntimeError):
+    """The quarterly archive for a date is not published (yet)."""
 
 
 def _filter_lines(chunks, keep):
@@ -111,38 +119,42 @@ def today_rome() -> dt.date:
     return dt.datetime.now(ROME).date()
 
 
-def _write_atomic(dest: Path, chunks) -> None:
-    tmp = dest.with_suffix(dest.suffix + ".part")
-    with open(tmp, "wb") as f:
+def _quarter(date: dt.date) -> tuple[int, int]:
+    return date.year, (date.month - 1) // 3 + 1
+
+
+def _write(dest: Path, chunks) -> None:
+    with open(dest, "wb") as f:
         for chunk in chunks:
             f.write(chunk)
-    tmp.replace(dest)
 
 
-def _download_latest(dataset: str, date: dt.date, dest: Path, keep=None) -> None:
+def extraction_date(path: Path | str) -> dt.date:
+    """Return the date in a raw file's first line ("Estrazione del YYYY-MM-DD")."""
+    with open(path, "rb") as f:
+        first = f.readline().strip()
+    m = PREAMBLE.fullmatch(first)
+    if not m:
+        raise RuntimeError(f"{Path(path).name}: unexpected first line {first[:80]!r}")
+    return dt.date.fromisoformat(m.group(1).decode())
+
+
+def _download_latest(dataset: str, dest: Path, keep=None) -> None:
     url = LATEST_URL.format(dataset=dataset)
     with requests.get(url, headers=HEADERS, stream=True, timeout=TIMEOUT) as r:
         r.raise_for_status()
-        last_modified = r.headers.get("Last-Modified")
-        if last_modified:
-            published = email.utils.parsedate_to_datetime(last_modified).astimezone(ROME).date()
-            if published != date:
-                raise RuntimeError(
-                    f"Latest {dataset}.csv was published on {published}, not {date} "
-                    "(today's file appears around 08:45 Rome time)."
-                )
         chunks = r.iter_content(chunk_size=1 << 20)
-        _write_atomic(dest, chunks if keep is None else _filter_lines(chunks, keep))
+        _write(dest, chunks if keep is None else _filter_lines(chunks, keep))
 
 
 def _download_from_archive(dataset: str, date: dt.date, dest: Path, keep=None) -> None:
-    quarter = (date.month - 1) // 3 + 1
+    _, quarter = _quarter(date)
     url = ARCHIVE_URL.format(dataset=dataset, year=date.year, quarter=quarter)
     member_name = f"{dataset}-{date:%Y%m%d}.csv"
     print(f"  streaming {url} (large file, may take a while)")
     with requests.get(url, headers=HEADERS, stream=True, timeout=TIMEOUT) as r:
         if r.status_code == 404:
-            raise RuntimeError(
+            raise ArchiveMissing(
                 f"No archive for {date.year} Q{quarter} yet: quarters are archived after they end."
             )
         r.raise_for_status()
@@ -153,7 +165,7 @@ def _download_from_archive(dataset: str, date: dt.date, dest: Path, keep=None) -
                 if Path(member.name).name == member_name:
                     f = tar.extractfile(member)
                     chunks = iter(lambda: f.read(1 << 20), b"")
-                    _write_atomic(dest, chunks if keep is None else _filter_lines(chunks, keep))
+                    _write(dest, chunks if keep is None else _filter_lines(chunks, keep))
                     return
     raise RuntimeError(f"{member_name} not found in {url} (no data published that day?)")
 
@@ -165,17 +177,17 @@ def download(
     overwrite: bool = False,
     provinces: tuple[str, ...] | list[str] | None = None,
 ) -> list[Path]:
-    """Download the given datasets for `date` (default: today) into `data_dir`.
+    """Download the given datasets for extraction `date` into `data_dir`.
 
-    If `provinces` is given (e.g. FVG_PROVINCES), keep only the stations in
-    those provinces. Returns the paths of the saved files.
+    `date` defaults to the latest published files (the live URLs). A given date
+    comes from its quarter's archive, or from the live files if the quarter is
+    not archived yet. If `provinces` is given (e.g. FVG_PROVINCES), keep only
+    the stations in those provinces. Returns the paths of the saved files.
     """
-    if date is None:
-        date = today_rome()
-    elif isinstance(date, str):
+    if isinstance(date, str):
         date = dt.date.fromisoformat(date)
-    if date > today_rome():
-        raise ValueError(f"{date} is in the future.")
+    if date is not None and date >= today_rome():
+        raise ValueError(f"No data for {date} yet: the file for a day is published the next morning.")
 
     data_dir = Path(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -190,18 +202,52 @@ def download(
         prov_set = {p.strip().upper() for p in provinces}
         suffix = "-" + "_".join(sorted(prov_set))
 
+    def name(dataset: str, day: dt.date) -> Path:
+        return data_dir / f"{dataset}-{day:%Y%m%d}{suffix}.csv"
+
+    def fetch_into(dataset: str, tmp: Path, keep) -> None:
+        """Write `date`'s file (latest if None) to tmp, from the archive if possible."""
+        if date is not None and _quarter(date) < _quarter(today_rome()):
+            try:
+                return _download_from_archive(dataset, date, tmp, keep)
+            except ArchiveMissing:
+                print("  quarter not archived yet, trying the live file")
+        _download_latest(dataset, tmp, keep)
+        got = extraction_date(tmp)
+        if date is not None and got < date:
+            raise RuntimeError(
+                f"The live {dataset}.csv is for {got}: {date} is not published yet "
+                "(around 08:45 Rome time the next day)."
+            )
+        if date is not None and got > date:
+            raise RuntimeError(
+                f"The live {dataset}.csv is for {got}, not {date}; "
+                f"{date} is only available from the archive once its quarter ends."
+            )
+
     def fetch(dataset: str, keep=None) -> Path:
-        dest = data_dir / f"{dataset}-{date:%Y%m%d}{suffix}.csv"
-        if dest.exists() and not overwrite:
-            print(f"{dest} already exists, skipping")
-        else:
-            where = f" (provinces {', '.join(sorted(prov_set))})" if prov_set else ""
-            print(f"Downloading {dataset} for {date}{where}")
-            if date == today_rome():
-                _download_latest(dataset, date, dest, keep)
+        nonlocal date
+        if date is not None and name(dataset, date).exists() and not overwrite:
+            print(f"{name(dataset, date)} already exists, skipping")
+            return name(dataset, date)
+        where = f" (provinces {', '.join(sorted(prov_set))})" if prov_set else ""
+        print(f"Downloading {dataset} for {date or 'the latest date'}{where}")
+        tmp = data_dir / f"{dataset}{suffix}.csv.part"
+        try:
+            fetch_into(dataset, tmp, keep)
+            got = extraction_date(tmp)
+            if date is not None and got != date:
+                raise RuntimeError(f"{dataset} for {date}: the file says 'Estrazione del {got}'")
+            # The live files of both datasets must be for the same day: fix it for the next one.
+            date = got
+            dest = name(dataset, date)
+            if dest.exists() and not overwrite:
+                print(f"  {dest} already exists, keeping it")
             else:
-                _download_from_archive(dataset, date, dest, keep)
-            print(f"  saved {dest}")
+                tmp.replace(dest)
+                print(f"  saved {dest}")
+        finally:
+            tmp.unlink(missing_ok=True)
         return dest
 
     paths: dict[str, Path] = {}
@@ -222,7 +268,7 @@ def download(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--date", type=dt.date.fromisoformat, default=None,
-                        help="publication date YYYY-MM-DD (default: today, Rome time)")
+                        help="extraction date YYYY-MM-DD (default: the latest published files)")
     parser.add_argument("--datasets", nargs="+", choices=DATASETS, default=list(DATASETS))
     parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
     parser.add_argument("--overwrite", action="store_true", help="re-download existing files")
