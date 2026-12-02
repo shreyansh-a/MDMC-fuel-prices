@@ -1,0 +1,293 @@
+######################################################################## <document>
+
+schema_version: "1.1"
+
+document:
+
+  source:
+    file_path:      /mnt/user-data/uploads/226faaa0-Metadati_prezzi_carburanti_20260128.pdf
+    file_name:      Metadati_prezzi_carburanti_20260128.pdf
+    file_format:    application/pdf
+    pages:          1
+    document_date:  "2026-01-28"
+    language:       it
+
+  title:
+    it: Metadati dei prezzi dei carburanti
+    en: Fuel prices metadata
+
+  context:
+    publisher: MIMIT – Osservaprezzi Carburanti
+    inferred:  true
+    it: >-
+      Dati aperti italiani su impianti di distribuzione carburanti e prezzi praticati.
+      Editore non indicato nel PDF, dedotto.
+    en: >-
+      Italian open data on fuel stations and their prices.
+      Publisher not stated in the PDF; inferred.
+
+  languages: [it, en]
+
+
+######################################################################## <general-notes>
+
+general_notes:
+
+  - id: delimiter
+    it: >-
+      Il delimitatore di colonna è il carattere barra verticale "|".
+      Si consiglia di disattivare delimitatori diversi (es. ";" ",").
+    en: >-
+      The column delimiter is the vertical bar character "|".
+      Disable any other delimiters (e.g. ";" ",").
+
+  - id: decimal_format
+    it: >-
+      Le variabili numeriche hanno formato internazionale (il punto "." è il separatore dei decimali).
+      Verificare le impostazioni in caso di utilizzo con Excel.
+    en: >-
+      Numeric variables use international format (period "." as decimal separator).
+      Check regional settings when using Excel.
+
+  - id: coordinates_reliability
+    it: >-
+      Le coordinate geografiche sono inserite su base volontaria nella configurazione
+      degli impianti e non vengono sempre verificate.
+    en: >-
+      Geographic coordinates are entered voluntarily when stations are configured
+      and are not always verified.
+
+
+######################################################################## <parsing>
+
+parsing:
+
+  delimiter:          "|"
+  decimal_separator:  "."
+  header_row:         true
+  encoding:           null
+
+  preamble:
+    rows:         1
+    pattern:      "Estrazione del {date}"
+    date_format:  "%Y-%m-%d"
+    it: La prima riga riporta la data di estrazione nel formato AAAA-MM-GG.
+    en: The first line states the extraction date in YYYY-MM-DD format.
+
+
+######################################################################## <file: anagrafica_impianti_attivi.csv>
+
+files:
+
+  - file_name: anagrafica_impianti_attivi.csv
+
+    description:
+      it: Anagrafica degli impianti di distribuzione carburanti attivi.
+      en: Registry of active fuel stations.
+
+    sort_order:
+      keys:       [Provincia, Comune, Nome Impianto]
+      direction:  ascending
+      it: >-
+        Dati ordinati alfabeticamente per nome della Provincia, poi del Comune
+        e, all'interno del Comune, per Nome Impianto.
+      en: >-
+        Rows sorted alphabetically by Province name, then Municipality,
+        then Station Name within each Municipality.
+
+    keys:
+      primary:   [idimpianto]
+
+    columns:
+
+      - name:      idimpianto
+        label:     {it: ID impianto, en: Station ID}
+        dtype:     int64
+        role:      identifier
+        nullable:  false
+        description:
+          it: Codice numerico progressivo attribuito dal sistema per l'identificazione dell'impianto.
+          en: Sequential numeric code assigned by the system to identify the station.
+
+      - name:      Gestore
+        label:     {it: Gestore, en: Operator}
+        dtype:     string
+        role:      categorical
+        description:
+          it: Ragione sociale dell'impresa che gestisce il punto vendita.
+          en: Legal name of the company operating the station.
+
+      - name:      Bandiera
+        label:     {it: Bandiera, en: Brand}
+        dtype:     string
+        role:      categorical
+        description:
+          it: >-
+            Insegna del distributore; può essere un marchio identificato
+            o indicato in modo generico come "pompe bianche".
+          en: >-
+            Station brand; either an identified brand or a generic label
+            such as "pompe bianche" (unbranded/independent stations).
+        notes:
+          it: Nel PDF originale compare il refuso "pompe banche".
+          en: The original PDF has the typo "pompe banche".
+
+      - name:      Tipo Impianto
+        label:     {it: Tipo impianto, en: Station type}
+        dtype:     category
+        role:      categorical
+        allowed_values:
+          - {value: Autostradale, it: Autostradale, en: Motorway}
+          - {value: Stradale,     it: Stradale,     en: Ordinary road}
+        description:
+          it: Tipologia di strada sulla quale è collocato il distributore. Le tipologie individuate sono 2.
+          en: Type of road the station is located on. Two types are defined.
+
+      - name:      Nome Impianto
+        label:     {it: Nome impianto, en: Station name}
+        dtype:     string
+        role:      text
+        description:
+          it: Nome indicato dal gestore per identificare il suo impianto.
+          en: Name given by the operator to identify the station.
+
+      - name:      Indirizzo
+        label:     {it: Indirizzo, en: Address}
+        dtype:     string
+        role:      text
+        description:
+          it: Indirizzo, numero civico e CAP.
+          en: Street address, house number and postal code (CAP).
+
+      - name:           Comune
+        label:          {it: Comune, en: Municipality}
+        dtype:          string
+        role:           categorical
+        sort_priority:  2
+        description:
+          it: Nome del Comune in cui è collocato l'impianto. È il secondo criterio di ordinamento.
+          en: Name of the municipality where the station is located. Second sort key.
+
+      - name:           Provincia
+        label:          {it: Provincia, en: Province}
+        dtype:          string
+        role:           categorical
+        sort_priority:  1
+        description:
+          it: Nome della Provincia in cui è collocato l'impianto. È il primo criterio di ordinamento.
+          en: Name of the province where the station is located. First sort key.
+
+      - name:         Latitudine
+        label:        {it: Latitudine, en: Latitude}
+        dtype:        float64
+        role:         geo_latitude
+        nullable:     true
+        unit:         decimal_degrees
+        valid_range:  [-90, 90]
+        reliability:  unverified
+        description:
+          it: Coordinata espressa in gradi decimali. Inserita su base volontaria, non sempre verificata.
+          en: Coordinate in decimal degrees. Entered voluntarily, not always verified.
+
+      - name:         Longitudine
+        label:        {it: Longitudine, en: Longitude}
+        dtype:        float64
+        role:         geo_longitude
+        nullable:     true
+        unit:         decimal_degrees
+        valid_range:  [-180, 180]
+        reliability:  unverified
+        description:
+          it: Coordinata espressa in gradi decimali. Inserita su base volontaria, non sempre verificata.
+          en: Coordinate in decimal degrees. Entered voluntarily, not always verified.
+
+
+######################################################################## <file: prezzo_alle_8.csv>
+
+  - file_name: prezzo_alle_8.csv
+
+    description:
+      it: Prezzi dei carburanti in vigore presso ciascun impianto alle ore 8 del giorno di estrazione.
+      en: Fuel prices in force at each station at 8:00 AM on the extraction date.
+
+    sort_order:
+      keys:       [idimpianto]
+      direction:  ascending
+      it: Dati in ordine crescente rispetto a idimpianto.
+      en: Rows sorted by idimpianto, ascending.
+
+    keys:
+      primary:           [idimpianto, descCarburante, isSelf]
+      primary_inferred:  true
+      foreign:
+        - column:      idimpianto
+          references:  {file: anagrafica_impianti_attivi.csv, column: idimpianto}
+
+    columns:
+
+      - name:      idimpianto
+        label:     {it: ID impianto, en: Station ID}
+        dtype:     int64
+        role:      identifier
+        nullable:  false
+        description:
+          it: Codice numerico progressivo attribuito dal sistema per l'identificazione dell'impianto.
+          en: Sequential numeric code assigned by the system to identify the station.
+
+      - name:      descCarburante
+        label:     {it: Descrizione carburante, en: Fuel description}
+        dtype:     string
+        role:      categorical
+        standard_values:
+          - {it: Benzina, en: Petrol (gasoline), unit: EUR/l}
+          - {it: Gasolio, en: Diesel,            unit: EUR/l}
+          - {it: GPL,     en: LPG,               unit: EUR/l}
+          - {it: Metano,  en: Methane (CNG),     unit: EUR/kg}
+        description:
+          it: >-
+            Tipo di carburante a cui si riferisce il prezzo. Oltre ai carburanti standard
+            (benzina, gasolio, GPL, metano), i carburanti speciali sono denominati secondo
+            le specifiche della bandiera oppure con il nome della tipologia seguito da "speciale".
+          en: >-
+            Fuel type the price refers to. Besides standard fuels (petrol, diesel, LPG, methane),
+            special fuels are named after the brand's own product names or as the fuel type
+            followed by "speciale" (special).
+
+      - name:                prezzo
+        label:               {it: Prezzo, en: Price}
+        dtype:               float64
+        role:                target_numeric
+        precision_decimals:  3
+        currency:            EUR
+        unit:
+          default:     EUR/l
+          exceptions:  [{fuel: Metano, unit: EUR/kg}]
+        description:
+          it: >-
+            Prezzo in euro con 3 cifre decimali, riferito all'unità di misura (litro in tutti
+            i casi tranne il metano, espresso al kg), in vigore alle ore 8 del giorno di estrazione.
+          en: >-
+            Price in euro with 3 decimal places per unit of measure (litre in all cases except
+            methane, priced per kg), in force at 8:00 AM on the extraction date.
+
+      - name:      isSelf
+        label:     {it: Self-service, en: Self-service}
+        dtype:     int8
+        role:      binary
+        allowed_values:
+          - {value: 1, it: Self-service, en: Self-service}
+          - {value: 0, it: Servito,      en: Attended service}
+        description:
+          it: Variabile binaria (0,1) che indica la modalità di servizio del carburante nel record.
+          en: Binary variable (0,1) indicating the service mode for the fuel in the record.
+
+      - name:      dtComu
+        label:     {it: Data comunicazione, en: Communication timestamp}
+        dtype:     datetime
+        role:      timestamp
+        format:    "%d/%m/%Y %H:%M:%S"
+        description:
+          it: Data (GG/MM/AAAA) e ora (hh:mm:ss) in cui il prezzo estratto è stato comunicato dal gestore.
+          en: Date (DD/MM/YYYY) and time (hh:mm:ss) when the operator reported the extracted price.
+
+
