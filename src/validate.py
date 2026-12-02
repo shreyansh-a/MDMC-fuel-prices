@@ -21,6 +21,7 @@ import yaml
 from curate import parse_name
 
 SPEC = Path(__file__).resolve().parent.parent / "docs" / "fuel_prices_metadata.yaml"
+FUEL_MAP = SPEC.parent / "fuel_name_map.csv"
 PRICE_RANGE = (0.5, 5.0)
 
 
@@ -92,6 +93,10 @@ def validate(path: Path, spec: dict) -> list[tuple[str, str, str]]:
             std = {x["it"] for x in c["standard_values"]}
             n = int((~v.isin(std)).sum())
             check(not n, f"{name} standard values", f"{n} rows, {v[~v.isin(std)].nunique()} other names", warn=True)
+            if FUEL_MAP.exists():
+                mapped = set(pd.read_csv(FUEL_MAP, dtype=str)["fuel_name"])
+                unmapped = sorted(set(v) - mapped)
+                check(not unmapped, f"{name} in {FUEL_MAP.name}", f"unmapped: {unmapped[:5]}", warn=True)
     if dataset == "prezzo_alle_8":
         p = pd.to_numeric(df["prezzo"], errors="coerce")
         n = int((~p.between(*PRICE_RANGE)).sum())

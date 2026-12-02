@@ -17,3 +17,5 @@ MDMC project for curating fuel price data in Italy
 - 2026-12-02 metadata yaml 1.2 + md: observed
 - 2026-12-02 curate: same opts as ingest (--fvg)
 - 2026-12-02 raw files named by extraction date
+- 2026-12-02 docs/fuel_name_map.csv: EN 16942
+- 2026-12-02 visualization_standardized.ipynb
