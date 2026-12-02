@@ -1,6 +1,6 @@
 ######################################################################## <document>
 
-schema_version: "1.1"
+schema_version: "1.2"
 
 document:
 
@@ -291,3 +291,83 @@ files:
           en: Date (DD/MM/YYYY) and time (hh:mm:ss) when the operator reported the extracted price.
 
 
+######################################################################## <observed>
+
+observed:
+
+  it: >-
+    Differenze tra quanto dichiarato sopra e i file reali. Schema completo osservato:
+    actual_schema.json. File curati: src/curate.py, verifica: src/validate.py.
+  en: >-
+    Differences between the declared metadata above and the actual files. Full observed
+    schema: actual_schema.json. Curated files: src/curate.py, checks: src/validate.py.
+  observed_on:      "2026-12-01"
+  observed_files:   [anagrafica_impianti_attivi-20261202.csv, prezzo_alle_8-20261202.csv]
+  actual_schema:    actual_schema.json
+
+  parsing:
+    encoding:     utf-8
+    quoting:      none
+    file_date:
+      it: >-
+        La data nel nome dei file di archivio è la data di pubblicazione (giorno successivo);
+        la data di estrazione è quella del preambolo.
+      en: >-
+        The date in archive file names is the publication date (next day);
+        the extraction date is the one in the preamble.
+
+  deviations:
+
+    - id: header_case
+      files: [anagrafica_impianti_attivi.csv, prezzo_alle_8.csv]
+      it: L'intestazione usa "idImpianto", non "idimpianto". I file curati usano "idimpianto".
+      en: Header uses "idImpianto", not "idimpianto". Curated files use "idimpianto".
+
+    - id: unescaped_delimiter
+      files: [anagrafica_impianti_attivi.csv]
+      severity: error
+      it: >-
+        116 righe hanno 11-12 campi: "| gestori.prezzibenzina.it" è aggiunto a Gestore/Nome Impianto
+        con una "|" non protetta. Rimosso nei file curati.
+      en: >-
+        116 rows have 11-12 fields: "| gestori.prezzibenzina.it" is appended to Gestore/Nome Impianto
+        with an unescaped "|". Removed in curated files.
+
+    - id: quotes
+      files: [anagrafica_impianti_attivi.csv]
+      it: Il carattere '"' non è un delimitatore di testo (anche sbilanciato). Leggere senza quoting.
+      en: The '"' character is not a quote character (sometimes unbalanced). Read with quoting disabled.
+
+    - id: sort_order
+      files: [anagrafica_impianti_attivi.csv]
+      it: Ordinato solo per Provincia, non per Comune e Nome Impianto. Riordinato nei file curati.
+      en: Sorted by Provincia only, not by Comune and Nome Impianto. Re-sorted in curated files.
+
+    - id: provincia_code
+      files: [anagrafica_impianti_attivi.csv]
+      it: Provincia contiene la sigla a 2 lettere, non il nome.
+      en: Provincia holds the 2-letter code, not the name.
+
+    - id: nulls_and_whitespace
+      files: [anagrafica_impianti_attivi.csv]
+      it: Nome Impianto vuoto in 16 righe; 4 righe senza coordinate; tabulazioni e spazi superflui nei testi.
+      en: Nome Impianto empty in 16 rows; 4 rows without coordinates; tabs and extra spaces in text.
+
+    - id: fuel_names
+      files: [prezzo_alle_8.csv]
+      it: >-
+        59 valori distinti di descCarburante (4 standard + 55 varianti, maiuscole incoerenti).
+        GNL e L-GNC probabilmente al kg come il Metano.
+      en: >-
+        59 distinct descCarburante values (4 standard + 55 variants, inconsistent casing).
+        GNL and L-GNC likely priced per kg like Metano.
+
+    - id: price_outliers
+      files: [prezzo_alle_8.csv]
+      it: 12 prezzi fuori da 0,5-5 EUR (es. 0.100, 8.888).
+      en: 12 prices outside 0.5-5 EUR (e.g. 0.100, 8.888).
+
+    - id: stale_timestamps
+      files: [prezzo_alle_8.csv]
+      it: 138 dtComu più vecchi di un anno (dal 2013); 72 tra le 08:00 e le 08:04 del giorno di estrazione.
+      en: 138 dtComu older than one year (since 2013); 72 between 08:00 and 08:04 on the extraction day.
