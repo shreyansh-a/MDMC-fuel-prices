@@ -1,0 +1,502 @@
+{
+  "$comment": "Observed (actual) schema of the MIMIT raw files, Frictionless Data Package style. Declared schema: fuel_prices_metadata.yaml. x-* keys are project extensions.",
+  "name": "mimit-fuel-prices-actual",
+  "title": "MIMIT fuel prices - actual schema",
+  "version": "1.0.0",
+  "created": "2026-12-02",
+  "profile": "tabular-data-package",
+  "sources": [
+    {
+      "title": "MIMIT open data - carburanti",
+      "path": "https://www.mimit.gov.it/it/open-data/elenco-dataset/carburanti-prezzi-praticati-e-anagrafica-degli-impianti"
+    }
+  ],
+  "x-observed-from": "Publication 2026-12-02 (extraction 2026-12-01), downloaded with src/ingest.py",
+  "x-curated": {
+    "script": "src/curate.py",
+    "validator": "src/validate.py",
+    "path": "data/curated/<dataset>-<extraction YYYYMMDD>[-PROV_...].csv",
+    "differences_from_raw": [
+      "Column 'idImpianto' renamed to 'idimpianto' (as in docs).",
+      "'| gestori.prezzibenzina.it' artifact removed: every row has exactly the declared fields.",
+      "Whitespace/tabs collapsed and stripped; wrapping or unbalanced '\"' removed (quotes inside names kept); empty -> null.",
+      "anagrafica sorted case-insensitively by Provincia, Comune, Nome Impianto; prezzo sorted numerically by idimpianto.",
+      "File named by extraction date, not publication date.",
+      "Values otherwise unchanged: fuel names, outlier prices and old dtComu are kept."
+    ],
+    "validation_2026-12-01": {
+      "fail": 0,
+      "warn": 6
+    }
+  },
+  "resources": [
+    {
+      "name": "anagrafica_impianti_attivi",
+      "path": "data/anagrafica_impianti_attivi-YYYYMMDD[-PROV_...].csv",
+      "format": "csv",
+      "mediatype": "text/csv",
+      "encoding": "utf-8",
+      "dialect": {
+        "delimiter": "|",
+        "doubleQuote": false,
+        "quoteChar": null,
+        "header": true,
+        "headerRows": [
+          2
+        ],
+        "commentRows": [
+          1
+        ],
+        "lineTerminator": "\n"
+      },
+      "x-preamble": {
+        "rows": 1,
+        "pattern": "Estrazione del YYYY-MM-DD",
+        "note": "Extraction date = the day the prices refer to; the file name date (publication) is the following day."
+      },
+      "x-sample": {
+        "file": "anagrafica_impianti_attivi-20261202.csv",
+        "extraction_date": "2026-12-01",
+        "rows": 23990,
+        "malformed_rows_raw": 116
+      },
+      "schema": {
+        "fields": [
+          {
+            "name": "idImpianto",
+            "type": "integer",
+            "description": "Station ID (docs spell it 'idimpianto'; curated files use 'idimpianto').",
+            "constraints": {
+              "required": true
+            },
+            "x-observed": {
+              "null_count": 0,
+              "distinct": 23990,
+              "min": 3464,
+              "max": 64170
+            }
+          },
+          {
+            "name": "Gestore",
+            "type": "string",
+            "description": "Operator legal name. May contain '\"' (unbalanced in raw) and, in raw, the '| gestori.prezzibenzina.it' artifact.",
+            "constraints": {
+              "required": true
+            },
+            "x-observed": {
+              "null_count": 0,
+              "distinct": 11975,
+              "max_length": 195,
+              "top_values": {
+                "SERVIZI & GESTIONI ITALIA S.R.L.": 1444,
+                "ENIMOOV S.P.A.": 823,
+                "\"IP SERVICES S.R.L.\"": 749,
+                "T.D.M. S.R.L.": 635,
+                "PAD MULTIENERGY S.P.A": 302,
+                "SERVIZI E GESTIONI ZENIT S.R.L. IN SIGLA - ZENIT S.R.L.": 274,
+                "VEGA CARBURANTI S.P.A.": 241,
+                "GESTIONI INNOVATIVE ITALIA S.R.L.": 225,
+                "EASY SERVICE S.R.L.": 199,
+                "SARNI S.R.L.": 159
+              }
+            }
+          },
+          {
+            "name": "Bandiera",
+            "type": "string",
+            "description": "Brand, e.g. 'Pompe Bianche' (capitalised, correctly spelled).",
+            "constraints": {
+              "required": true
+            },
+            "x-observed": {
+              "null_count": 0,
+              "distinct": 334,
+              "max_length": 24,
+              "top_values": {
+                "Agip Eni": 4473,
+                "Api-Ip": 4120,
+                "Pompe Bianche": 3664,
+                "Q8": 2910,
+                "Esso": 2286,
+                "Tamoil": 1592,
+                "Europam": 227,
+                "Retitalia": 216,
+                "Shell": 177,
+                "Energas": 166
+              }
+            }
+          },
+          {
+            "name": "Tipo Impianto",
+            "type": "string",
+            "description": "Road type.",
+            "constraints": {
+              "required": true,
+              "enum": [
+                "Autostradale",
+                "Stradale"
+              ]
+            },
+            "x-observed": {
+              "null_count": 0,
+              "distinct": 2,
+              "max_length": 12,
+              "value_counts": {
+                "Stradale": 23444,
+                "Autostradale": 546
+              }
+            }
+          },
+          {
+            "name": "Nome Impianto",
+            "type": "string",
+            "description": "Station name. Nullable in practice. Raw values can contain tabs and the '| gestori.prezzibenzina.it' artifact.",
+            "constraints": {
+              "required": false
+            },
+            "x-observed": {
+              "null_count": 16,
+              "distinct": 20767,
+              "max_length": 100,
+              "top_values": {
+                "IP": 403,
+                "ENI": 227,
+                "Q8": 188,
+                "ESSO": 174,
+                "eni": 114,
+                "TAMOIL": 114,
+                "esso": 60,
+                "Eni": 52,
+                "Tamoil": 48,
+                "Esso": 44
+              }
+            }
+          },
+          {
+            "name": "Indirizzo",
+            "type": "string",
+            "description": "Address with postal code. Raw values often have repeated/trailing spaces.",
+            "constraints": {
+              "required": true
+            },
+            "x-observed": {
+              "null_count": 0,
+              "distinct": 23708,
+              "max_length": 104,
+              "top_values": {
+                "Località Castelnuovo 69 52010": 3,
+                "LE CAMPE 8 32020": 3,
+                "A22 BRENNERO-MODENA, Km. 63.55, nord - 39040": 3,
+                "Viale Calabria 44 87071": 3,
+                "A22 BRENNERO-MODENA, Km. 267, SUD - 46031": 3,
+                "MARRA 175 80041": 3,
+                "Autostrada A14 BOLOGNA-BARI-TARANTO, Km. 19+900, dir. SUD - 48026": 3,
+                "Autostrada A14 BOLOGNA-BARI-TARANTO, Km. 19+900, dir. NORD - 48026": 3,
+                "VIA GIOVANNI FALCONE SNC 91025": 3,
+                "Autostrada A27 MESTRE-BELLUNO, Km. 49+700, dir. nord - 31015": 3
+              }
+            }
+          },
+          {
+            "name": "Comune",
+            "type": "string",
+            "description": "Municipality, upper case.",
+            "constraints": {
+              "required": true
+            },
+            "x-observed": {
+              "null_count": 0,
+              "distinct": 5371,
+              "max_length": 34,
+              "top_values": {
+                "ROMA": 984,
+                "NAPOLI": 247,
+                "MILANO": 238,
+                "PALERMO": 218,
+                "TORINO": 214,
+                "GENOVA": 141,
+                "FIRENZE": 122,
+                "BOLOGNA": 110,
+                "CATANIA": 108,
+                "VERONA": 102
+              }
+            }
+          },
+          {
+            "name": "Provincia",
+            "type": "string",
+            "description": "2-letter province code (docs say province name).",
+            "constraints": {
+              "required": true,
+              "pattern": "^[A-Z]{2}$"
+            },
+            "x-observed": {
+              "null_count": 0,
+              "distinct": 107,
+              "max_length": 2,
+              "top_values": {
+                "RM": 1529,
+                "NA": 874,
+                "TO": 759,
+                "MI": 748,
+                "BS": 551,
+                "CT": 448,
+                "LE": 437,
+                "SA": 437,
+                "PA": 432,
+                "CE": 416
+              }
+            }
+          },
+          {
+            "name": "Latitudine",
+            "type": "number",
+            "description": "Decimal degrees, full float precision. All non-null values fall inside Italy.",
+            "constraints": {
+              "required": false,
+              "minimum": -90,
+              "maximum": 90
+            },
+            "x-observed": {
+              "null_count": 4,
+              "distinct": 23753,
+              "min": 35.499734,
+              "max": 46.94694443197587
+            }
+          },
+          {
+            "name": "Longitudine",
+            "type": "number",
+            "description": "Decimal degrees, full float precision. All non-null values fall inside Italy.",
+            "constraints": {
+              "required": false,
+              "minimum": -180,
+              "maximum": 180
+            },
+            "x-observed": {
+              "null_count": 4,
+              "distinct": 23745,
+              "min": 6.709295064210892,
+              "max": 18.49637136020453
+            }
+          }
+        ],
+        "primaryKey": [
+          "idImpianto"
+        ],
+        "missingValues": [
+          ""
+        ]
+      },
+      "x-deviations-from-docs": [
+        "Header is 'idImpianto', docs say 'idimpianto'.",
+        "116 rows have 11-12 fields: '| gestori.prezzibenzina.it' is appended to Gestore/Nome Impianto with an unescaped '|'. Remove the regex '\\s*\\|+\\s*gestori\\.prezzibenzina\\.it' before parsing.",
+        "Quote characters are not quoting: ~1,200 rows contain '\"', some unbalanced. Parse with csv.QUOTE_NONE.",
+        "Not sorted by Provincia > Comune > Nome Impianto (only by Provincia code).",
+        "Provincia holds 2-letter codes, not province names.",
+        "Nome Impianto is empty in 16 rows; 4 rows lack coordinates.",
+        "Text fields contain tabs and repeated/leading/trailing spaces.",
+        "Encoding is UTF-8 (docs: not specified)."
+      ]
+    },
+    {
+      "name": "prezzo_alle_8",
+      "path": "data/prezzo_alle_8-YYYYMMDD[-PROV_...].csv",
+      "format": "csv",
+      "mediatype": "text/csv",
+      "encoding": "utf-8",
+      "dialect": {
+        "delimiter": "|",
+        "doubleQuote": false,
+        "quoteChar": null,
+        "header": true,
+        "headerRows": [
+          2
+        ],
+        "commentRows": [
+          1
+        ],
+        "lineTerminator": "\n"
+      },
+      "x-preamble": {
+        "rows": 1,
+        "pattern": "Estrazione del YYYY-MM-DD",
+        "note": "Extraction date = the day the prices refer to; the file name date (publication) is the following day."
+      },
+      "x-sample": {
+        "file": "prezzo_alle_8-20261202.csv",
+        "extraction_date": "2026-12-01",
+        "rows": 92894,
+        "malformed_rows_raw": 0
+      },
+      "schema": {
+        "fields": [
+          {
+            "name": "idImpianto",
+            "type": "integer",
+            "description": "Station ID (docs spell it 'idimpianto'; curated files use 'idimpianto').",
+            "constraints": {
+              "required": true
+            },
+            "x-observed": {
+              "null_count": 0,
+              "distinct": 21691,
+              "min": 3464,
+              "max": 64170
+            }
+          },
+          {
+            "name": "descCarburante",
+            "type": "string",
+            "description": "Fuel name. Free text beyond the 4 standard fuels, with inconsistent casing.",
+            "constraints": {
+              "required": true
+            },
+            "x-observed": {
+              "null_count": 0,
+              "distinct": 59,
+              "max_length": 26,
+              "value_counts": {
+                "Benzina": 34131,
+                "Gasolio": 34058,
+                "Blue Diesel": 5661,
+                "GPL": 4718,
+                "HVOlution": 2477,
+                "Supreme Diesel": 1588,
+                "Metano": 1574,
+                "HVO": 1446,
+                "Blue Super": 1439,
+                "Hi-Q Diesel": 1328,
+                "Gasolio speciale": 751,
+                "HiQ Perform+": 653,
+                "Gasolio Premium": 589,
+                "Benzina speciale": 386,
+                "Benzina WR 100": 295,
+                "GNL": 200,
+                "Diesel Shell V Power": 196,
+                "L-GNC": 140,
+                "DieselMax": 138,
+                "Gasolio artico": 130,
+                "HVO100": 107,
+                "S-Diesel": 99,
+                "Benzina Shell V Power": 96,
+                "Excellium Diesel": 78,
+                "Gasolio Oro Diesel": 50,
+                "REHVO": 47,
+                "F101": 46,
+                "Diesel HVO": 41,
+                "Gasolio Artico": 38,
+                "Gasolio Energy D": 36,
+                "E-DIESEL": 34,
+                "Gasolio Bio HVO": 29,
+                "GP DIESEL": 27,
+                "BCHVO": 26,
+                "Benzina Energy 98 ottani": 25,
+                "Gasolio Ecoplus": 25,
+                "Benzina Plus 98": 23,
+                "Gasolio Alpino": 23,
+                "Gasolio Gelo": 20,
+                "Gasolio HVO": 18,
+                "Blu Diesel Alpino": 16,
+                "V-Power": 12,
+                "Excellium diesel": 10,
+                "HVO eco diesel": 8,
+                "HVO Future": 8,
+                "HiQ Perform B100 Ottani": 7,
+                "Gasolio Prestazionale": 6,
+                "Gasolio Plus": 6,
+                "Diesel HVO Energy": 6,
+                "Gasolio Artico Igloo": 4,
+                "Benzina Speciale 98 Ottani": 4,
+                "Verde speciale": 4,
+                "HVO Energy Diesel": 4,
+                "HVOvolution": 4,
+                "F-101": 3,
+                "Benzina 100 ottani": 2,
+                "V-Power Diesel": 2,
+                "Benzina 102 Ottani": 1,
+                "GASOLIO HVO": 1
+              }
+            }
+          },
+          {
+            "name": "prezzo",
+            "type": "number",
+            "description": "EUR per litre (Metano/GNL/L-GNC: per kg). Always 3 decimals. Contains placeholder-like values (0.100, 8.888).",
+            "constraints": {
+              "required": true,
+              "pattern": "^\\d+\\.\\d{3}$"
+            },
+            "x-observed": {
+              "null_count": 0,
+              "distinct": 1284,
+              "min": 0.1,
+              "max": 8.888
+            }
+          },
+          {
+            "name": "isSelf",
+            "type": "integer",
+            "description": "1 = self-service, 0 = attended.",
+            "constraints": {
+              "required": true,
+              "enum": [
+                "0",
+                "1"
+              ]
+            },
+            "x-observed": {
+              "null_count": 0,
+              "distinct": 2,
+              "min": 0,
+              "max": 1
+            }
+          },
+          {
+            "name": "dtComu",
+            "type": "datetime",
+            "description": "Time the operator reported the price, format DD/MM/YYYY hh:mm:ss. Can be years old or a few minutes after 08:00.",
+            "format": "%d/%m/%Y %H:%M:%S",
+            "constraints": {
+              "required": true
+            },
+            "x-observed": {
+              "null_count": 0,
+              "distinct": 25448,
+              "min": "2013-05-23 01:03:09",
+              "max": "2026-12-01 08:03:19"
+            }
+          }
+        ],
+        "primaryKey": [
+          "idImpianto",
+          "descCarburante",
+          "isSelf"
+        ],
+        "missingValues": [
+          ""
+        ],
+        "foreignKeys": [
+          {
+            "fields": [
+              "idImpianto"
+            ],
+            "reference": {
+              "resource": "anagrafica_impianti_attivi",
+              "fields": [
+                "idImpianto"
+              ]
+            }
+          }
+        ]
+      },
+      "x-deviations-from-docs": [
+        "Header is 'idImpianto', docs say 'idimpianto'.",
+        "descCarburante has 59 distinct values (4 standard + 55 brand/variant names, inconsistent casing).",
+        "12 prices outside 0.5-5 EUR (0.100 placeholders, 8.888).",
+        "138 dtComu values are older than 1 year (oldest 2013); 72 are 08:00-08:04 on the extraction day, i.e. after the 8:00 reference time.",
+        "GNL and L-GNC (liquefied methane) are likely per kg like Metano (median ~2.1 EUR vs Metano 2.19); docs list only Metano."
+      ]
+    }
+  ]
+}

@@ -96,5 +96,25 @@ anagrafica_impianti_attivi.csv          prezzo_alle_8.csv
 ```
 
 ---
-*Versioni machine-readable / Machine-readable versions:* `metadati_prezzi_carburanti_20260128.yaml` · `metadati_prezzi_carburanti_20260128.json`
+
+## 🔍 Osservato nei dati · Observed in the data
+
+Verificato su / checked on `prezzo_alle_8` + `anagrafica_impianti_attivi` del 2026-12-01 (pubblicati 2026-12-02). Schema completo / full schema: [`actual_schema.json`](actual_schema.json). I file curati (`src/curate.py`) correggono formato, intestazione, spazi e ordinamento; i valori restano invariati. · Curated files (`src/curate.py`) fix format, header, whitespace and sort order; values are unchanged.
+
+| Tema / Topic | 🇮🇹 Italiano | 🇬🇧 English |
+|---|---|---|
+| **Codifica / Encoding** | UTF-8 | UTF-8 |
+| **Intestazione / Header** | `idImpianto` (non `idimpianto`) | `idImpianto` (not `idimpianto`) |
+| **Delimitatore non protetto** | 116 righe in anagrafica con `\| gestori.prezzibenzina.it` nei nomi | 116 registry rows with `\| gestori.prezzibenzina.it` in names |
+| **Virgolette / Quotes** | `"` non è delimitatore di testo, a volte sbilanciato: leggere senza quoting | `"` is not a quote char, sometimes unbalanced: read with quoting off |
+| **Data nel nome file / File date** | Data di pubblicazione = estrazione + 1 giorno | Publication date = extraction + 1 day |
+| **Ordinamento anagrafica** | Solo per Provincia | Provincia only |
+| **Provincia** | Sigla a 2 lettere, non il nome | 2-letter code, not the name |
+| **Valori mancanti** | 16 Nome Impianto vuoti, 4 senza coordinate; spazi e tab superflui | 16 empty Nome Impianto, 4 without coordinates; extra spaces/tabs |
+| **descCarburante** | 59 valori (4 standard + 55 varianti); GNL/L-GNC probabilmente al kg | 59 values (4 standard + 55 variants); GNL/L-GNC likely per kg |
+| **prezzo** | 12 fuori da 0,5-5 EUR (0.100, 8.888) | 12 outside 0.5-5 EUR (0.100, 8.888) |
+| **dtComu** | 138 più vecchi di 1 anno; 72 dopo le 08:00 | 138 older than 1 year; 72 after 08:00 |
+
+---
+*Versioni machine-readable / Machine-readable versions:* [`fuel_prices_metadata.yaml`](fuel_prices_metadata.yaml) · [`actual_schema.json`](actual_schema.json)
 

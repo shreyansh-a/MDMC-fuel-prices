@@ -1,2 +1,18 @@
 # MDMC-fuel-prices
 MDMC project for curating fuel price data in Italy
+
+## Activity log
+
+- 2026-12-02 ingest: raw files to data/
+- 2026-12-02 validate.py: checks vs docs yaml
+- 2026-12-02 raw anagrafica: 116 rows bad '|'
+- 2026-12-02 raw: idImpianto, unsorted, spaces
+- 2026-12-02 curate.py: data/curated/ by extr.
+- 2026-12-02 rm '| gestori.prezzibenzina.it'
+- 2026-12-02 trim spaces/tabs/quotes, ''->null
+- 2026-12-02 rename idimpianto, sort per docs
+- 2026-12-02 curated: 0 FAIL, 6 WARN left
+- 2026-12-02 open: fuel names, price outliers
+- 2026-12-02 docs/actual_schema.json: observed
+- 2026-12-02 metadata yaml 1.2 + md: observed
+- 2026-12-02 curate: same opts as ingest (--fvg)

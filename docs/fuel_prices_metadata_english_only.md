@@ -94,5 +94,25 @@ anagrafica_impianti_attivi.csv          prezzo_alle_8.csv
 ```
 
 ---
-*Machine-readable versions:* `metadati_prezzi_carburanti_20260128.yaml` · `metadati_prezzi_carburanti_20260128.json`
+
+## 🔍 Observed in the data
+
+Checked on the 2026-12-01 extraction (published 2026-12-02). Full observed schema: [`actual_schema.json`](actual_schema.json). Curated files (`src/curate.py`) fix the format, header, whitespace and sort order; values are unchanged.
+
+| Topic | Observed |
+|---|---|
+| **Encoding** | UTF-8 |
+| **Header** | `idImpianto` (not `idimpianto`) |
+| **Delimitatore non protetto** | 116 registry rows with `\| gestori.prezzibenzina.it` in names |
+| **Quotes** | `"` is not a quote char, sometimes unbalanced: read with quoting off |
+| **File date** | Publication date = extraction + 1 day |
+| **Ordinamento anagrafica** | Provincia only |
+| **Provincia** | 2-letter code, not the name |
+| **Valori mancanti** | 16 empty Nome Impianto, 4 without coordinates; extra spaces/tabs |
+| **descCarburante** | 59 values (4 standard + 55 variants); GNL/L-GNC likely per kg |
+| **prezzo** | 12 outside 0.5-5 EUR (0.100, 8.888) |
+| **dtComu** | 138 older than 1 year; 72 after 08:00 |
+
+---
+*Machine-readable versions:* [`fuel_prices_metadata.yaml`](fuel_prices_metadata.yaml) · [`actual_schema.json`](actual_schema.json)
 
