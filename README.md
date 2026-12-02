@@ -17,3 +17,5 @@ MDMC project for curating fuel price data in Italy
 - 2026-12-02 metadata yaml 1.2 + md: observed
 - 2026-12-02 curate: same opts as ingest (--fvg)
 - 2026-12-02 raw files named by extraction date
+- [ssenci97] download metadata, bilingual translation, machine and human readable formats. Original kept (see folder: `docs`)
+- [ssenci97] Data was downloaded. Claude opus 5.5 was used to redact bilingual documents in both machine readable (.json) and human readable (.md)
