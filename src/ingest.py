@@ -14,6 +14,8 @@ published the next morning around 08:45 Rome time.
   (https://www.mimit.gov.it/it/open-data/elenco-dataset/carburanti-archivio-prezzi).
   The current quarter is only archived once it ends, so for its days only the
   one in the live file (the latest) is available.
+- a whole quarter (--quarter YYYY-QN): every daily file of the quarter's
+  archive, streamed once per dataset. Only quarters that have ended.
 
 Files are saved unchanged as data/<dataset>-YYYYMMDD.csv, YYYYMMDD being the
 extraction date, so live and archived files of the same day have the same name.
@@ -32,6 +34,7 @@ Usage:
     python src/ingest.py --date 2026-09-24 --datasets prezzo_alle_8
     python src/ingest.py --fvg                # only GO, PN, TS, UD stations
     python src/ingest.py --provinces TS UD
+    python src/ingest.py --quarter 2026-Q3 --fvg   # every day of Jul-Sep 2026
 """
 
 from __future__ import annotations
@@ -54,6 +57,8 @@ HEADERS = {"User-Agent": "Mozilla/5.0 (fuel-prices-ingest)"}
 TIMEOUT = 60
 FVG_PROVINCES = ("GO", "PN", "TS", "UD")
 PREAMBLE = re.compile(rb"Estrazione del (\d{4}-\d{2}-\d{2})")
+MEMBER = re.compile(r"(?P<dataset>[a-z_0-9]+)-(?P<date>\d{8})\.csv")
+QUARTER = re.compile(r"(\d{4})-?Q([1-4])", re.IGNORECASE)
 
 
 class ArchiveMissing(RuntimeError):
@@ -147,27 +152,127 @@ def _download_latest(dataset: str, dest: Path, keep=None) -> None:
         _write(dest, chunks if keep is None else _filter_lines(chunks, keep))
 
 
-def _download_from_archive(dataset: str, date: dt.date, dest: Path, keep=None) -> None:
-    _, quarter = _quarter(date)
-    url = ARCHIVE_URL.format(dataset=dataset, year=date.year, quarter=quarter)
-    member_name = f"{dataset}-{date:%Y%m%d}.csv"
+def _iter_archive(dataset: str, year: int, quarter: int):
+    """Yield (member date, chunks) for each daily file of a quarterly archive.
+
+    The tarball is streamed, never saved; each member must be consumed before
+    the next one is requested.
+    """
+    url = ARCHIVE_URL.format(dataset=dataset, year=year, quarter=quarter)
     print(f"  streaming {url} (large file, may take a while)")
     with requests.get(url, headers=HEADERS, stream=True, timeout=TIMEOUT) as r:
         if r.status_code == 404:
             raise ArchiveMissing(
-                f"No archive for {date.year} Q{quarter} yet: quarters are archived after they end."
+                f"No archive for {year} Q{quarter} yet: quarters are archived after they end."
             )
         r.raise_for_status()
         r.raw.decode_content = True
-        # Stream through the tarball and stop at the wanted member; no need to save it.
         with tarfile.open(fileobj=r.raw, mode="r|gz") as tar:
             for member in tar:
-                if Path(member.name).name == member_name:
-                    f = tar.extractfile(member)
-                    chunks = iter(lambda: f.read(1 << 20), b"")
-                    _write(dest, chunks if keep is None else _filter_lines(chunks, keep))
-                    return
-    raise RuntimeError(f"{member_name} not found in {url} (no data published that day?)")
+                m = MEMBER.fullmatch(Path(member.name).name)
+                if not (member.isfile() and m and m["dataset"] == dataset):
+                    continue
+                f = tar.extractfile(member)
+                day = dt.datetime.strptime(m["date"], "%Y%m%d").date()
+                yield day, iter(lambda: f.read(1 << 20), b"")
+
+
+def _download_from_archive(dataset: str, date: dt.date, dest: Path, keep=None) -> None:
+    year, quarter = _quarter(date)
+    for day, chunks in _iter_archive(dataset, year, quarter):
+        if day == date:
+            _write(dest, chunks if keep is None else _filter_lines(chunks, keep))
+            return
+    raise RuntimeError(
+        f"{dataset}-{date:%Y%m%d}.csv not found in the {year} Q{quarter} archive "
+        "(no data published that day?)")
+
+
+def _province_suffix(provinces) -> tuple[set[str], str]:
+    """Return (province codes, file name suffix such as '-GO_PN_TS_UD')."""
+    if not provinces:
+        return set(), ""
+    prov_set = {p.strip().upper() for p in provinces}
+    return prov_set, "-" + "_".join(sorted(prov_set))
+
+
+def parse_quarter(text: str) -> tuple[int, int]:
+    """Parse 'YYYY-QN' (or 'YYYYQN') into (year, quarter)."""
+    m = QUARTER.fullmatch(text.strip())
+    if not m:
+        raise ValueError(f"{text!r}: expected a quarter like 2026-Q3")
+    return int(m.group(1)), int(m.group(2))
+
+
+def download_quarter(
+    year: int,
+    quarter: int,
+    datasets: tuple[str, ...] | list[str] = DATASETS,
+    data_dir: Path | str = DATA_DIR,
+    overwrite: bool = False,
+    provinces: tuple[str, ...] | list[str] | None = None,
+) -> list[Path]:
+    """Download every daily file of a quarter's archive into `data_dir`.
+
+    Files are named as in download(): <dataset>-YYYYMMDD[-PROV_...].csv, by the
+    extraction date in their first line. If `provinces` is given, the station
+    registry is downloaded too: each day's prices are filtered on that day's
+    station IDs. Returns the paths of the files saved or already present.
+    """
+    if not 1 <= quarter <= 4:
+        raise ValueError(f"quarter must be 1-4, not {quarter}")
+    if (year, quarter) >= _quarter(today_rome()):
+        raise ValueError(f"{year} Q{quarter} has not ended yet: quarters are archived after they end.")
+    for dataset in datasets:
+        if dataset not in DATASETS:
+            raise ValueError(f"Unknown dataset {dataset!r}; choose from {DATASETS}")
+    data_dir = Path(data_dir)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    prov_set, suffix = _province_suffix(provinces)
+
+    def name(dataset: str, day: dt.date) -> Path:
+        return data_dir / f"{dataset}-{day:%Y%m%d}{suffix}.csv"
+
+    # With provinces, the registry comes first: it gives the IDs to filter prices on.
+    order = [d for d in DATASETS if d in datasets]
+    if prov_set:
+        order = ["anagrafica_impianti_attivi"] + [d for d in order if d != "anagrafica_impianti_attivi"]
+    where = f" (provinces {', '.join(sorted(prov_set))})" if prov_set else ""
+    saved: list[Path] = []
+    for dataset in order:
+        print(f"Downloading {dataset} for {year} Q{quarter}{where}")
+        n_new = n_kept = 0
+        tmp = data_dir / f"{dataset}{suffix}.csv.part"
+        try:
+            for day, chunks in _iter_archive(dataset, year, quarter):
+                if name(dataset, day).exists() and not overwrite:
+                    n_kept += 1
+                    saved.append(name(dataset, day))
+                    continue
+                keep = None
+                if prov_set and dataset == "anagrafica_impianti_attivi":
+                    keep = _province_filter(prov_set)
+                elif prov_set:
+                    registry = name("anagrafica_impianti_attivi", day)
+                    if not registry.exists():
+                        print(f"  {day}: no {registry.name}, prices skipped")
+                        continue
+                    keep = _station_filter(_read_station_ids(registry))
+                _write(tmp, chunks if keep is None else _filter_lines(chunks, keep))
+                got = extraction_date(tmp)
+                if got != day:
+                    print(f"  {dataset}-{day:%Y%m%d}.csv says 'Estrazione del {got}': saved as {got}")
+                dest = name(dataset, got)
+                if dest.exists() and not overwrite:
+                    n_kept += 1
+                else:
+                    tmp.replace(dest)
+                    n_new += 1
+                saved.append(dest)
+        finally:
+            tmp.unlink(missing_ok=True)
+        print(f"  {n_new} files saved, {n_kept} already present")
+    return [p for p in saved if p.name.split("-", 1)[0] in datasets]
 
 
 def download(
@@ -196,11 +301,7 @@ def download(
         if dataset not in DATASETS:
             raise ValueError(f"Unknown dataset {dataset!r}; choose from {DATASETS}")
 
-    suffix = ""
-    prov_set: set[str] = set()
-    if provinces:
-        prov_set = {p.strip().upper() for p in provinces}
-        suffix = "-" + "_".join(sorted(prov_set))
+    prov_set, suffix = _province_suffix(provinces)
 
     def name(dataset: str, day: dt.date) -> Path:
         return data_dir / f"{dataset}-{day:%Y%m%d}{suffix}.csv"
@@ -267,8 +368,11 @@ def download(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--date", type=dt.date.fromisoformat, default=None,
-                        help="extraction date YYYY-MM-DD (default: the latest published files)")
+    when = parser.add_mutually_exclusive_group()
+    when.add_argument("--date", type=dt.date.fromisoformat, default=None,
+                      help="extraction date YYYY-MM-DD (default: the latest published files)")
+    when.add_argument("--quarter", type=parse_quarter, default=None, metavar="YYYY-QN",
+                      help="every day of an ended quarter, e.g. 2026-Q3")
     parser.add_argument("--datasets", nargs="+", choices=DATASETS, default=list(DATASETS))
     parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
     parser.add_argument("--overwrite", action="store_true", help="re-download existing files")
@@ -279,7 +383,11 @@ def main() -> None:
                       help=f"shorthand for --provinces {' '.join(FVG_PROVINCES)}")
     args = parser.parse_args()
     try:
-        download(args.date, args.datasets, args.data_dir, args.overwrite, args.provinces)
+        if args.quarter:
+            download_quarter(*args.quarter, args.datasets, args.data_dir, args.overwrite,
+                             args.provinces)
+        else:
+            download(args.date, args.datasets, args.data_dir, args.overwrite, args.provinces)
     except (RuntimeError, ValueError, requests.RequestException) as e:
         raise SystemExit(f"Error: {e}")
 
