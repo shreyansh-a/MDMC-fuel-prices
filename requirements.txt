@@ -8,3 +8,5 @@ matplotlib>=3.8
 pyyaml>=6.0
 # Jupyter kernel for running the notebook locally (e.g. in VS Code)
 ipykernel>=6.29
+# Tests (tests/, python -m pytest)
+pytest>=8.0
