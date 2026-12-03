@@ -19,3 +19,5 @@ MDMC project for curating fuel price data in Italy
 - 2026-12-02 raw files named by extraction date
 - 2026-12-02 docs/fuel_name_map.csv: EN 16942
 - 2026-12-02 visualization_standardized.ipynb
+- 2026-12-03 ingest --quarter: 1 pass/archive
+- 2026-12-03 station_anomalies.ipynb: Q3 FVG
