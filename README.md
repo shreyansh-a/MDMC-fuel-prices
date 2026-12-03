@@ -20,6 +20,6 @@ MDMC project for curating fuel price data in Italy
 - 2026-12-03 ingest --quarter: whole quarter, 1 pass
 - 2026-12-03 2026 Q3 FVG: 91 days, no 09-05 file
 - 2026-12-03 update_frequency.py: reports vs changes
-- 2026-12-03 notebook: update frequency section
+- 2026-12-03 visualization/update_frequency.ipynb
 - [ssenci97] download metadata, bilingual translation, machine and human readable formats. Original kept (see folder: `docs`)
 - [ssenci97] Data was downloaded. Claude opus 5.5 was used to redact bilingual documents in both machine readable (.json) and human readable (.md)
