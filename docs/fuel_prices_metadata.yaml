@@ -310,11 +310,13 @@ observed:
     quoting:      none
     file_date:
       it: >-
-        La data nel nome dei file di archivio è la data di pubblicazione (giorno successivo);
-        la data di estrazione è quella del preambolo.
+        La data nel nome dei file di archivio è la data di estrazione (come nel preambolo);
+        il file del giorno D è pubblicato il mattino del giorno D+1. Dal 2015-01-01 al
+        2015-02-25 il preambolo manca: vale la data nel nome del file.
       en: >-
-        The date in archive file names is the publication date (next day);
-        the extraction date is the one in the preamble.
+        The date in archive file names is the extraction date (as in the preamble);
+        the file for day D is published on the morning of D+1. From 2015-01-01 to
+        2015-02-25 there is no preamble: the file name date applies.
 
   deviations:
 

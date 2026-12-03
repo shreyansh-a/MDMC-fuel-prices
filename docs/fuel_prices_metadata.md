@@ -107,7 +107,7 @@ Verificato su / checked on `prezzo_alle_8` + `anagrafica_impianti_attivi` del 20
 | **Intestazione / Header** | `idImpianto` (non `idimpianto`) | `idImpianto` (not `idimpianto`) |
 | **Delimitatore non protetto** | 116 righe in anagrafica con `\| gestori.prezzibenzina.it` nei nomi | 116 registry rows with `\| gestori.prezzibenzina.it` in names |
 | **Virgolette / Quotes** | `"` non è delimitatore di testo, a volte sbilanciato: leggere senza quoting | `"` is not a quote char, sometimes unbalanced: read with quoting off |
-| **Data nel nome file / File date** | Data di pubblicazione = estrazione + 1 giorno | Publication date = extraction + 1 day |
+| **Data nel nome file / File date** | Archivio: data di estrazione; pubblicazione = estrazione + 1 giorno | Archive: extraction date; publication = extraction + 1 day |
 | **Ordinamento anagrafica** | Solo per Provincia | Provincia only |
 | **Provincia** | Sigla a 2 lettere, non il nome | 2-letter code, not the name |
 | **Valori mancanti** | 16 Nome Impianto vuoti, 4 senza coordinate; spazi e tab superflui | 16 empty Nome Impianto, 4 without coordinates; extra spaces/tabs |
