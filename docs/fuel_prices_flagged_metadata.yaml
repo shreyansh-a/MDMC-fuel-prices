@@ -1,0 +1,546 @@
+######################################################################## <document>
+
+schema_version: "1.0"
+
+document:
+
+  title:
+    it: Metadati della tabella giornaliera dei prezzi carburanti con flag degli impianti
+    en: Metadata of the daily fuel price table with station flags
+
+  context:
+    it: >-
+      Tabella finale del primo passo della pipeline giornaliera (src/daily_pipeline.py):
+      i prezzi di un giorno, puliti e uniti all'anagrafica e alla mappa dei carburanti
+      (src/build_fuel_day.py), con i flag degli impianti del trimestre precedente
+      (src/station_flags.py).
+    en: >-
+      Final table of the first step of the daily pipeline (src/daily_pipeline.py):
+      one day's prices, cleaned and joined with the station registry and the fuel
+      name map (src/build_fuel_day.py), plus the station flags of the previous
+      quarter (src/station_flags.py).
+
+  produced_by:   src/daily_pipeline.py
+  documentation: [daily_pipeline.md, data_sanification_report.md, station_flags.md]
+  raw_metadata:  fuel_prices_metadata.yaml
+  languages:     [it, en]
+
+
+######################################################################## <general-notes>
+
+general_notes:
+
+  - id: one_file_per_day
+    it: >-
+      Un file per giorno di estrazione. Le colonne fino a qc_flags sono quelle di
+      docs/db_sample.tsv (contratto di formato del database); seguono 7 colonne station_*.
+    en: >-
+      One file per extraction date. The columns up to qc_flags are those of
+      docs/db_sample.tsv (the database format contract); 7 station_* columns follow.
+
+  - id: values_as_published
+    it: >-
+      I valori sono quelli pubblicati da MIMIT, ripuliti solo da difetti tecnici
+      (spazi, virgolette, entità HTML, "NULL"). Nomi, comuni e marchi non sono standardizzati.
+    en: >-
+      Values are as published by MIMIT, cleaned of technical defects only (whitespace,
+      quotes, HTML entities, "NULL"). Names, municipalities and brands are not standardized.
+
+  - id: rows_flagged_not_dropped
+    it: >-
+      Le righe con problemi sono segnalate in qc_flags, mai modificate o eliminate.
+    en: >-
+      Rows with problems are labelled in qc_flags, never altered or dropped.
+
+  - id: station_flags_previous_quarter
+    it: >-
+      Le colonne station_* descrivono il comportamento dell'impianto nel trimestre
+      precedente (station_flags_quarter), non nel giorno di estrazione.
+    en: >-
+      The station_* columns describe how the station behaved in the previous quarter
+      (station_flags_quarter), not on the extraction date.
+
+  - id: coordinates_reliability
+    it: Le coordinate sono inserite dai gestori su base volontaria e non sempre verificate.
+    en: Coordinates are entered voluntarily by operators and are not always verified.
+
+
+######################################################################## <parsing>
+
+parsing:
+
+  delimiter:          "\t"
+  decimal_separator:  "."
+  header_row:         true
+  preamble:           null
+  encoding:           utf-8
+  quoting:            none
+  line_terminator:    "\n"
+  null_value:         ""
+  field_count:        28
+  it: >-
+    TSV senza virgolette: leggere con quoting disattivato e tutte le colonne come testo
+    (es. pandas: sep="\t", dtype=str, keep_default_na=False, quoting=3).
+    Nessun valore contiene tabulazioni.
+  en: >-
+    TSV with no quoting: read with quoting disabled and every column as text
+    (e.g. pandas: sep="\t", dtype=str, keep_default_na=False, quoting=3).
+    No value contains a tab.
+
+
+######################################################################## <file: fuel_prices_flagged-YYYYMMDD.tsv>
+
+files:
+
+  - file_name: fuel_prices_flagged-YYYYMMDD[-<scope>].tsv
+    location:  data/fuel_prices_flagged/
+    file_name_notes:
+      it: >-
+        YYYYMMDD è la data di estrazione. Senza suffisso: province del FVG (GO, PN, TS, UD);
+        altrimenti -<scope>, le sigle delle province unite da "_" oppure ALL.
+      en: >-
+        YYYYMMDD is the extraction date. No suffix: FVG provinces (GO, PN, TS, UD);
+        otherwise -<scope>, the province codes joined by "_", or ALL.
+
+    description:
+      it: >-
+        Prezzi dei carburanti in vigore alle 08:00 del giorno di estrazione, una riga per
+        impianto, carburante e modalità di servizio, con anagrafica, controlli di qualità
+        e flag dell'impianto.
+      en: >-
+        Fuel prices in force at 08:00 on the extraction date, one row per station, fuel
+        and service mode, with station details, quality checks and station flags.
+
+    grain:
+      it: giorno × impianto × carburante × self/servito
+      en: day × station × fuel × self/attended
+
+    sort_order:
+      keys:       [station_id, fuel_name, self_service]
+      direction:  ascending
+      it: Ordinato per station_id (numerico), poi fuel_name e self_service.
+      en: Sorted by station_id (numeric), then fuel_name and self_service.
+
+    keys:
+      primary: [extraction_date, station_id, fuel_name, self_service]
+      foreign:
+        - columns:     [station_id]
+          references:  {file: "data/flags/station_flags-<station_flags_quarter>-<provinces>.csv", column: idimpianto}
+          optional:    true
+          it: Assente quando station_flag = "absent".
+          en: Missing when station_flag = "absent".
+        - columns:     [fuel_name]
+          references:  {file: docs/fuel_name_map.csv, column: fuel_name}
+          optional:    true
+          it: Assente quando qc_flags contiene "fuel_unmapped".
+          en: Missing when qc_flags contains "fuel_unmapped".
+
+    column_groups:
+      - {name: price,          columns: [extraction_date, station_id, fuel_name, fuel_class, fuel_standard_name, price, self_service, price_reported_at]}
+      - {name: station,        columns: [operator, brand, station_type, station_name, address, municipality, province, latitude, longitude]}
+      - {name: provenance,     columns: [registry_date, source_prices, source_registry]}
+      - {name: row_quality,    columns: [qc_flags]}
+      - {name: station_flags,  columns: [station_flag, station_untrustworthy, station_flag_held_by_band, station_not_updated_share, station_implausible_share, station_flag_days, station_flags_quarter]}
+
+    columns:
+
+      ################################################################ price
+
+      - name:      extraction_date
+        label:     {it: Data di estrazione, en: Extraction date}
+        dtype:     date
+        format:    "%Y-%m-%d"
+        role:      timestamp
+        nullable:  false
+        source:    "prezzo_alle_8: preamble 'Estrazione del YYYY-MM-DD', else file name"
+        description:
+          it: Giorno a cui si riferiscono i dati (fotografia delle 08:00). Il file è pubblicato il giorno dopo.
+          en: Day the data refers to (08:00 snapshot). The file is published the next day.
+
+      - name:      station_id
+        label:     {it: ID impianto, en: Station ID}
+        dtype:     int64
+        role:      identifier
+        nullable:  false
+        source:    "idImpianto"
+        description:
+          it: Codice MIMIT dell'impianto, stabile nel tempo.
+          en: MIMIT station code, stable over time.
+
+      - name:      fuel_name
+        label:     {it: Nome carburante, en: Fuel name}
+        dtype:     string
+        role:      categorical
+        nullable:  false
+        source:    "descCarburante"
+        description:
+          it: Nome del carburante come pubblicato (spesso un marchio commerciale).
+          en: Fuel name as published (often a brand name).
+
+      - name:      fuel_class
+        label:     {it: Classe carburante, en: Fuel class}
+        dtype:     category
+        role:      categorical
+        nullable:  true
+        source:    "docs/fuel_name_map.csv"
+        allowed_values:
+          - {value: petrol,       it: Benzina, en: Petrol}
+          - {value: diesel,       it: Gasolio, en: Diesel}
+          - {value: lpg,          it: GPL,     en: LPG}
+          - {value: natural_gas,  it: Metano,  en: Natural gas}
+        description:
+          it: Classe del carburante. Vuota se il nome non è nella mappa (qc_flags fuel_unmapped).
+          en: Fuel class. Empty if the name is not in the map (qc_flags fuel_unmapped).
+
+      - name:      fuel_standard_name
+        label:     {it: Carburante EN 16942, en: EN 16942 fuel}
+        dtype:     category
+        role:      categorical
+        nullable:  true
+        source:    "docs/fuel_name_map.csv"
+        allowed_values:
+          - {value: E5,   it: Benzina fino a 5% etanolo,   en: Petrol, up to 5% ethanol,      unit: EUR/l}
+          - {value: B7,   it: Gasolio fino a 7% biodiesel, en: Diesel, up to 7% biodiesel,    unit: EUR/l}
+          - {value: XTL,  it: Gasolio paraffinico (HVO),   en: Paraffinic diesel (HVO),       unit: EUR/l}
+          - {value: LPG,  it: GPL,                         en: Liquefied petroleum gas,       unit: EUR/l}
+          - {value: CNG,  it: Metano compresso,            en: Compressed natural gas,        unit: EUR/kg}
+          - {value: LNG,  it: Metano liquefatto,           en: Liquefied natural gas,         unit: EUR/kg}
+        description:
+          it: Etichetta EN 16942 del carburante. Vuota se il nome non è nella mappa.
+          en: EN 16942 label of the fuel. Empty if the name is not in the map.
+
+      - name:                price
+        label:               {it: Prezzo, en: Price}
+        dtype:               decimal
+        role:                target_numeric
+        nullable:            false
+        precision_decimals:  3
+        currency:            EUR
+        unit:
+          default:     EUR/l
+          exceptions:  [{fuel_standard_name: CNG, unit: EUR/kg}, {fuel_standard_name: LNG, unit: EUR/kg}]
+        source:    "prezzo"
+        description:
+          it: >-
+            Prezzo in vigore alle 08:00, sempre con 3 decimali. Segnaposto (0.000, 0.001, 8.888)
+            e valori fuori 0.40-5.00 sono mantenuti e segnalati in qc_flags.
+          en: >-
+            Price in force at 08:00, always with 3 decimals. Placeholders (0.000, 0.001, 8.888)
+            and values outside 0.40-5.00 are kept and flagged in qc_flags.
+
+      - name:      self_service
+        label:     {it: Self-service, en: Self-service}
+        dtype:     int8
+        role:      binary
+        nullable:  false
+        source:    "isSelf"
+        allowed_values:
+          - {value: 1, it: Self-service, en: Self-service}
+          - {value: 0, it: Servito,      en: Attended service}
+        description:
+          it: Modalità di servizio del prezzo.
+          en: Service mode of the price.
+
+      - name:      price_reported_at
+        label:     {it: Data comunicazione, en: Price reported at}
+        dtype:     datetime
+        format:    "%Y-%m-%dT%H:%M:%S"
+        timezone:  Europe/Rome (local time, no offset)
+        role:      timestamp
+        nullable:  true
+        source:    "dtComu"
+        description:
+          it: >-
+            Quando il gestore ha comunicato il prezzo, in ISO 8601. Senza ora nel file
+            originale: 00:00:00 (qc_flags dtcomu_date_only). Vuoto se non leggibile (dtcomu_invalid).
+          en: >-
+            When the operator reported the price, in ISO 8601. No time in the raw file:
+            00:00:00 (qc_flags dtcomu_date_only). Empty if unreadable (dtcomu_invalid).
+
+      ################################################################ station
+
+      - name:      operator
+        label:     {it: Gestore, en: Operator}
+        dtype:     string
+        role:      text
+        nullable:  true
+        source:    "Gestore"
+        description:
+          it: Ragione sociale dell'impresa che gestisce l'impianto.
+          en: Legal name of the company operating the station.
+
+      - name:      brand
+        label:     {it: Bandiera, en: Brand}
+        dtype:     string
+        role:      categorical
+        nullable:  true
+        source:    "Bandiera"
+        description:
+          it: Insegna dell'impianto, o "Pompe Bianche" per gli indipendenti.
+          en: Station brand, or "Pompe Bianche" for independent stations.
+
+      - name:      station_type
+        label:     {it: Tipo impianto, en: Station type}
+        dtype:     category
+        role:      categorical
+        nullable:  true
+        source:    "Tipo Impianto"
+        allowed_values:
+          - {value: Stradale,        it: Stradale,        en: Ordinary road}
+          - {value: Autostradale,    it: Autostradale,    en: Motorway}
+          - {value: Strada Statale,  it: Strada statale,  en: State road}
+          - {value: Altro,           it: Altro,           en: Other}
+        description:
+          it: Tipo di strada. Strada Statale e Altro compaiono solo in alcuni anni.
+          en: Type of road. Strada Statale and Altro appear only in some years.
+
+      - name:      station_name
+        label:     {it: Nome impianto, en: Station name}
+        dtype:     string
+        role:      text
+        nullable:  true
+        source:    "Nome Impianto"
+        description:
+          it: Nome dato dal gestore all'impianto.
+          en: Name given to the station by its operator.
+
+      - name:      address
+        label:     {it: Indirizzo, en: Address}
+        dtype:     string
+        role:      text
+        nullable:  true
+        source:    "Indirizzo"
+        description:
+          it: Indirizzo, numero civico e CAP, come pubblicati.
+          en: Street address, number and postal code, as published.
+
+      - name:      municipality
+        label:     {it: Comune, en: Municipality}
+        dtype:     string
+        role:      categorical
+        nullable:  true
+        source:    "Comune"
+        description:
+          it: Comune, testo libero in maiuscolo (non ancora collegato ai codici ISTAT).
+          en: Municipality, free upper-case text (not yet linked to ISTAT codes).
+
+      - name:      province
+        label:     {it: Provincia, en: Province}
+        dtype:     string
+        role:      categorical
+        nullable:  true
+        source:    "Provincia"
+        pattern:   "^[A-Z]{2}$"
+        description:
+          it: Sigla di 2 lettere della provincia (GO, PN, TS, UD per il FVG).
+          en: Two-letter province code (GO, PN, TS, UD for FVG).
+
+      - name:         latitude
+        label:        {it: Latitudine, en: Latitude}
+        dtype:        float64
+        role:         geo_latitude
+        nullable:     true
+        unit:         decimal_degrees
+        reliability:  unverified
+        source:       "Latitudine"
+        description:
+          it: Gradi decimali, come pubblicati. Vuota se mancante o non numerica.
+          en: Decimal degrees, as published. Empty if missing or not numeric.
+
+      - name:         longitude
+        label:        {it: Longitudine, en: Longitude}
+        dtype:        float64
+        role:         geo_longitude
+        nullable:     true
+        unit:         decimal_degrees
+        reliability:  unverified
+        source:       "Longitudine"
+        description:
+          it: Gradi decimali, come pubblicati. Vuota se mancante o non numerica.
+          en: Decimal degrees, as published. Empty if missing or not numeric.
+
+      ################################################################ provenance
+
+      - name:      registry_date
+        label:     {it: Data anagrafica, en: Registry date}
+        dtype:     date
+        format:    "%Y-%m-%d"
+        role:      provenance
+        nullable:  true
+        description:
+          it: >-
+            Data del file di anagrafica usato per le colonne dell'impianto, di norma uguale a
+            extraction_date. Vuota se l'impianto non è in anagrafica (qc_flags station_missing).
+          en: >-
+            Date of the registry file used for the station columns, normally equal to
+            extraction_date. Empty if the station is not in the registry (qc_flags station_missing).
+
+      - name:      source_prices
+        label:     {it: Fonte prezzi, en: Prices source}
+        dtype:     string
+        role:      provenance
+        nullable:  false
+        pattern:   "^(archive:\\d{4}_[1-4]|correction:.+|live:.+)$"
+        description:
+          it: >-
+            Origine del file dei prezzi: archive:YYYY_Q (archivio trimestrale),
+            correction:<zip> (file di correzione) o live:<file> (file del giorno).
+          en: >-
+            Where the price file came from: archive:YYYY_Q (quarterly archive),
+            correction:<zip> (correction file) or live:<file> (daily live file).
+
+      - name:      source_registry
+        label:     {it: Fonte anagrafica, en: Registry source}
+        dtype:     string
+        role:      provenance
+        nullable:  true
+        pattern:   "^(archive:\\d{4}_[1-4]|correction:.+|live:.+)$"
+        description:
+          it: Origine del file di anagrafica, come source_prices.
+          en: Where the registry file came from, as in source_prices.
+
+      ################################################################ row quality
+
+      - name:       qc_flags
+        label:      {it: Flag di qualità, en: QC flags}
+        dtype:      string
+        role:       quality
+        nullable:   true
+        format:     comma_separated_list
+        description:
+          it: Problemi della riga, separati da virgola. Vuoto = nessuna osservazione.
+          en: Problems found in the row, comma separated. Empty = no remark.
+        allowed_values:
+          - {value: dtcomu_older_than_1y,         en: price last reported more than 365 days before the extraction date}
+          - {value: dtcomu_after_extraction_8am,  en: price reported after 08:00 of the extraction date}
+          - {value: dtcomu_date_only,             en: dtComu without a time; written as 00:00:00}
+          - {value: dtcomu_invalid,               en: dtComu not readable; price_reported_at empty}
+          - {value: fuel_unmapped,                en: fuel_name not in docs/fuel_name_map.csv}
+          - {value: price_placeholder,            en: "0.000 or 0.001, or a repeated-digit price of 5 or more (8.888, 9.999)"}
+          - {value: price_out_of_range,           en: price outside 0.40-5.00 EUR and not a placeholder}
+          - {value: price_row_repaired,           en: price row had extra delimiters and was repaired}
+          - {value: station_row_repaired,         en: registry row had extra delimiters and was repaired}
+          - {value: station_missing,              en: station not in the registry; station columns empty}
+          - {value: registry_from_other_day,      en: station columns from another day of the quarter (full build only)}
+          - {value: coords_missing,               en: latitude or longitude empty}
+          - {value: coords_invalid,               en: latitude or longitude not numeric; emptied}
+          - {value: coords_outside_italy,         en: "coordinates outside the box lat 35.0-47.2, lon 6.5-18.6"}
+
+      ################################################################ station flags
+
+      - name:      station_flag
+        label:     {it: Flag impianto, en: Station flag}
+        dtype:     category
+        role:      quality
+        nullable:  false
+        source:    "station_flags-YYYYQN.csv: flag"
+        allowed_values:
+          - {value: fine,          it: Affidabile,              en: neither problem reaches the threshold}
+          - {value: not updated,   it: Non aggiornato,          en: not-updated share at least 50%}
+          - {value: implausible,   it: Non plausibile,          en: implausible share at least 50%}
+          - {value: both,          it: Entrambi,                en: both shares at least 50%}
+          - {value: too few days,  it: Troppo pochi giorni,     en: prices on fewer than 14 days; not classified}
+          - {value: absent,        it: Assente nel trimestre,   en: no prices in that quarter (e.g. a new station)}
+        description:
+          it: Valutazione dell'impianto nel trimestre station_flags_quarter (docs/station_flags.md).
+          en: Rating of the station over the quarter station_flags_quarter (docs/station_flags.md).
+
+      - name:      station_untrustworthy
+        label:     {it: Impianto inaffidabile, en: Untrustworthy station}
+        dtype:     int8
+        role:      binary
+        nullable:  false
+        source:    "station_flags-YYYYQN.csv: untrustworthy"
+        allowed_values:
+          - {value: 1, en: "station_flag is not updated, implausible or both"}
+          - {value: 0, en: "otherwise (fine, too few days, absent)"}
+        description:
+          it: 1 se lo station_flag indica un problema ricorrente.
+          en: 1 if station_flag reports a recurring problem.
+
+      - name:      station_flag_held_by_band
+        label:     {it: Flag mantenuto dalla banda, en: Flag held by band}
+        dtype:     int8
+        role:      binary
+        nullable:  false
+        source:    "station_flags-YYYYQN.csv: held_by_band"
+        description:
+          it: >-
+            1 se l'impianto è segnalato solo perché lo era nel trimestre prima e la quota
+            del problema non è scesa sotto il 30%.
+          en: >-
+            1 if the station is flagged only because it was flagged the quarter before and
+            the problem's share has not fallen below 30%.
+
+      - name:                station_not_updated_share
+        label:               {it: Quota giorni non aggiornato, en: Not-updated share}
+        dtype:               decimal
+        role:                quality
+        nullable:            true
+        precision_decimals:  3
+        valid_range:         [0, 1]
+        source:              "station_flags-YYYYQN.csv: not_updated_share"
+        description:
+          it: >-
+            Quota dei giorni con prezzi in cui almeno un prezzo era stato comunicato più di
+            7 giorni prima delle 08:00. Vuota se station_flag = absent.
+          en: >-
+            Share of the station's days with prices on which at least one price was reported
+            more than 7 days before 08:00. Empty if station_flag = absent.
+
+      - name:                station_implausible_share
+        label:               {it: Quota giorni non plausibile, en: Implausible share}
+        dtype:               decimal
+        role:                quality
+        nullable:            true
+        precision_decimals:  3
+        valid_range:         [0, 1]
+        source:              "station_flags-YYYYQN.csv: implausible_share"
+        description:
+          it: >-
+            Quota dei giorni con prezzi in cui almeno un prezzo era fuori 0.50-5.00 EUR o a più
+            del 15% dalla mediana dei pari. Vuota se station_flag = absent.
+          en: >-
+            Share of the station's days with prices on which at least one price was outside
+            0.50-5.00 EUR or more than 15% from its peers' median. Empty if station_flag = absent.
+
+      - name:         station_flag_days
+        label:        {it: Giorni con prezzi, en: Days with prices}
+        dtype:        int64
+        role:         quality
+        nullable:     true
+        valid_range:  [1, 92]
+        source:       "station_flags-YYYYQN.csv: days"
+        description:
+          it: Giorni del trimestre in cui l'impianto ha pubblicato prezzi. Vuoto se absent.
+          en: Days of the quarter on which the station published prices. Empty if absent.
+
+      - name:      station_flags_quarter
+        label:     {it: Trimestre dei flag, en: Flags quarter}
+        dtype:     string
+        role:      provenance
+        nullable:  false
+        pattern:   "^\\d{4}Q[1-4]$"
+        description:
+          it: >-
+            Trimestre da cui provengono i flag: di norma quello precedente al trimestre di
+            extraction_date; uno anteriore se quell'archivio non è ancora pubblicato.
+          en: >-
+            Quarter the flags come from: normally the one before extraction_date's quarter;
+            an earlier one if that quarter's archive is not published yet.
+
+
+######################################################################## <station-flag-thresholds>
+
+station_flag_thresholds:
+
+  it: Soglie predefinite di src/station_flags.py (Thresholds).
+  en: Default thresholds of src/station_flags.py (Thresholds).
+  stale_days:       7
+  plausible_range:  [0.5, 5.0]
+  far_from_peers:   0.15
+  min_peers:        5
+  regular:          0.5
+  clear_below:      0.3
+  min_days:         14
+  motorway_peers:   false
