@@ -120,10 +120,10 @@ def station_steps(prices: pd.DataFrame) -> pd.DataFrame:
     return out.astype({"days": int}).reset_index(drop=True)
 
 
-def _longest_unchanged(group: pd.DataFrame, start: pd.Timestamp) -> int:
-    """Longest stretch in days without a price change, from `start` (the first
-    snapshot) to the last snapshot of the station."""
-    edges = [start, *group.loc[group["price_change"], "date"], group["date"].max()]
+def _longest_without(group: pd.DataFrame, start: pd.Timestamp, flag: str) -> int:
+    """Longest stretch in days without `flag` ('report' or 'price_change'), from
+    `start` (the first snapshot) to the last snapshot of the station."""
+    edges = [start, *group.loc[group[flag], "date"], group["date"].max()]
     return int(max((b - a).days for a, b in zip(edges, edges[1:])))
 
 
@@ -132,9 +132,10 @@ def station_summary(prices: pd.DataFrame, stations: pd.DataFrame | None = None) 
 
     - days: observed steps (consecutive snapshots of the station);
     - report_share / change_share: share of those steps with a report / a price change;
-    - changes_per_week: price-change days per 7 days of span;
-    - median_days_between_changes: between consecutive price-change days;
-    - longest_unchanged_days: longest stretch without a price change;
+    - reports_per_week / changes_per_week: report / price-change days per 7 days of span;
+    - median_days_between_reports / _changes: between consecutive report / price-change days;
+    - longest_unreported_days / longest_unchanged_days: longest stretch without a
+      report / a price change;
     - last_report: the latest dtComu of the station.
     """
     st = station_steps(prices)
@@ -150,11 +151,15 @@ def station_summary(prices: pd.DataFrame, stations: pd.DataFrame | None = None) 
     })
     out["report_share"] = out["report_days"] / out["days"]
     out["change_share"] = out["change_days"] / out["days"]
+    out["reports_per_week"] = out["report_days"] / out["span_days"] * 7
     out["changes_per_week"] = out["change_days"] / out["span_days"] * 7
-    out["median_days_between_changes"] = (
-        st[st["price_change"]].groupby("idimpianto")["date"].apply(lambda d: d.diff().dt.days.median()))
+    for flag, name in [("report", "reports"), ("price_change", "changes")]:
+        out[f"median_days_between_{name}"] = (
+            st[st[flag]].groupby("idimpianto")["date"].apply(lambda d: d.diff().dt.days.median()))
+    out["longest_unreported_days"] = pd.Series(
+        {sid: _longest_without(grp, first[sid], "report") for sid, grp in g})
     out["longest_unchanged_days"] = pd.Series(
-        {sid: _longest_unchanged(grp, first[sid]) for sid, grp in g})
+        {sid: _longest_without(grp, first[sid], "price_change") for sid, grp in g})
     out["last_report"] = prices.groupby("idimpianto")["dtComu"].max()
     out = out.rename_axis("idimpianto").reset_index()
     if stations is not None:
@@ -207,9 +212,14 @@ def main() -> None:
 
     print(f"{len(paths)} snapshots {prices['date'].min():%Y-%m-%d} .. {prices['date'].max():%Y-%m-%d}, "
           f"{len(summary)} stations")
-    cols = ["report_share", "change_share", "changes_per_week", "median_days_between_changes",
-            "longest_unchanged_days"]
-    print(summary[cols].describe(percentiles=[0.1, 0.25, 0.5, 0.75, 0.9]).round(2).to_string())
+    pct = [0.1, 0.25, 0.5, 0.75, 0.9]
+    for kind, cols in [("reports", ["report_share", "reports_per_week", "median_days_between_reports",
+                                    "longest_unreported_days"]),
+                       ("price changes", ["change_share", "changes_per_week", "median_days_between_changes",
+                                          "longest_unchanged_days"])]:
+        print(f"\n{kind}:")
+        print(summary[cols].describe(percentiles=pct).round(2).to_string())
+    print(f"\nreported every observed day: {(summary['report_share'] == 1).sum()} stations")
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         summary.to_csv(args.out, index=False)
