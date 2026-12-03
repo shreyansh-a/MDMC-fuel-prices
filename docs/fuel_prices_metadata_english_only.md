@@ -105,7 +105,7 @@ Checked on the 2026-12-01 extraction (published 2026-12-02). Full observed schem
 | **Header** | `idImpianto` (not `idimpianto`) |
 | **Delimitatore non protetto** | 116 registry rows with `\| gestori.prezzibenzina.it` in names |
 | **Quotes** | `"` is not a quote char, sometimes unbalanced: read with quoting off |
-| **File date** | Publication date = extraction + 1 day |
+| **File date** | Archive file names: extraction date; published on extraction + 1 day |
 | **Ordinamento anagrafica** | Provincia only |
 | **Provincia** | 2-letter code, not the name |
 | **Valori mancanti** | 16 empty Nome Impianto, 4 without coordinates; extra spaces/tabs |
