@@ -18,7 +18,8 @@ they are the latest day (or if a live file of that day was saved).
 Output, in the format of docs/db_sample.tsv:
 data/fuel_prices_days/fuel_prices-YYYYMMDD[-<scope>].tsv, plus
 fuel_prices-YYYYMMDD[-<scope>].qc.tsv with the file-level QC of the two raw
-files and, if any row was rejected, fuel_prices-YYYYMMDD[-<scope>].rejected.tsv.
+files and, if any row was rejected, fuel_prices-YYYYMMDD[-<scope>].rejected.tsv and, if a fuel name is missing
+from docs/fuel_name_map.csv, fuel_prices-YYYYMMDD[-<scope>].unmapped.tsv (with a warning).
 A station missing from the day's registry cannot be placed in a province, so
 with a province scope its prices are left out (the full build can take its
 registry row from another day of the quarter).
@@ -66,6 +67,8 @@ from build_fuel_db import (
     index_corrections,
     live_files,
     load_fuel_map,
+    unmapped_fuel_rows,
+    warn_unmapped,
     open_remote,
     parse_raw,
     sanify_day,
@@ -207,6 +210,12 @@ def build_day(cfg: Config, day: dt.date, output: Path | None) -> int:
     if rejected:
         pd.DataFrame(rejected, columns=[c for c in REJECTED_COLUMNS if c != "unit"]).to_csv(
             dest.with_suffix(".rejected.tsv"), sep="\t", index=False)
+    unmapped = unmapped_fuel_rows(df)
+    if unmapped.empty:
+        dest.with_suffix(".unmapped.tsv").unlink(missing_ok=True)
+    else:
+        unmapped.drop(columns="unit").to_csv(dest.with_suffix(".unmapped.tsv"), sep="\t", index=False)
+        warn_unmapped(unmapped, str(dest))
     log.info("%s: %d rows (%d rejected)", dest, rows, len(rejected))
     return rows
 

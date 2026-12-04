@@ -139,6 +139,8 @@ QC_COUNTS = [
     "artifact_removed", "html_entities", "duplicate_lines", "orphan_rows", "rows_in_scope",
     "null_literals", "duplicates_dropped", "rows_written",
 ]
+UNMAPPED_COLUMNS = ["unit", "extraction_date", "descCarburante", "idimpianto", "isSelf", "prezzo",
+                    "Bandiera", "source_prices"]
 REJECTED_COLUMNS =["unit", "extraction_date", "dataset", "source", "reason", "raw_line"]
 
 PREAMBLE = re.compile(r"Estrazione del (\d{4}-\d{2}-\d{2})")
@@ -178,7 +180,8 @@ class Config:
 
     @property
     def qc_dir(self) -> Path:
-        """QC tables: qc_files.tsv, rejected_rows.tsv and their per-unit parts."""
+        """QC tables: qc_files.tsv, rejected_rows.tsv, unmapped_fuels.tsv (only if some
+        fuel name is missing from the map) and their per-unit parts."""
         return self.data_dir / "qc" / self.scope
 
 
@@ -771,7 +774,23 @@ def _write_part(cfg: Config, day: dt.date, df: pd.DataFrame) -> None:
         f.write(body)
 
 
-def _write_qc(cfg: Config, unit: str, qc_rows: list[dict], rejected: list[dict]) -> None:
+def unmapped_fuel_rows(df: pd.DataFrame, unit: str = "") -> pd.DataFrame:
+    """Rows of a sanified table whose fuel name is not in docs/fuel_name_map.csv."""
+    hit = df[df["qc_flags"].fillna("").str.contains("fuel_unmapped")]
+    return hit.assign(unit=unit)[UNMAPPED_COLUMNS]
+
+
+def warn_unmapped(unmapped: pd.DataFrame, where: str) -> None:
+    """Log a warning naming the fuels missing from docs/fuel_name_map.csv."""
+    if unmapped.empty:
+        return
+    names = unmapped["descCarburante"].value_counts()
+    log.warning("%s: %d rows with %d fuel names missing from %s: %s", where, len(unmapped),
+                len(names), FUEL_MAP.name, ", ".join(f"{n!r} ({c})" for n, c in names.items()))
+
+
+def _write_qc(cfg: Config, unit: str, qc_rows: list[dict], rejected: list[dict],
+              unmapped: pd.DataFrame) -> None:
     folder = cfg.qc_dir / "parts"
     folder.mkdir(parents=True, exist_ok=True)
     qc = pd.DataFrame(qc_rows, columns=QC_COLUMNS)
@@ -780,6 +799,7 @@ def _write_qc(cfg: Config, unit: str, qc_rows: list[dict], rejected: list[dict])
     qc.to_csv(folder / f"{unit}.files.tsv", sep="\t", index=False)
     pd.DataFrame(rejected, columns=REJECTED_COLUMNS).to_csv(
         folder / f"{unit}.rejected.tsv", sep="\t", index=False)
+    unmapped.to_csv(folder / f"{unit}.unmapped.tsv", sep="\t", index=False)
 
 
 def _marker(cfg: Config, unit: str) -> Path:
@@ -821,6 +841,7 @@ def process_days(cfg: Config, unit: str, days: list[dt.date], stations: Iterable
     """
     qc_rows: list[dict] = []
     rejected: list[dict] = []
+    unmapped: dict[dt.date, pd.DataFrame] = {}  # last version of each day (days can be redone)
     seen: dict[str, set[dt.date]] = {STATIONS: set(), PRICES: set()}
 
     in_use: dict[tuple[str, dt.date], dict] = {}  # QC row of the file used for each day
@@ -887,6 +908,7 @@ def process_days(cfg: Config, unit: str, days: list[dt.date], stations: Iterable
             national = reg.national_ids if reg is not None and reg.date == raw.date else None
             df = sanify_prices(raw, lookup, national, cfg.provinces, fuel_map)
             _write_part(cfg, raw.date, df)
+            unmapped[raw.date] = unmapped_fuel_rows(df, unit)
             rows += len(df) - written.get(raw.date, 0)
             written[raw.date] = len(df)
         elif (raw.date in days and raw.date not in written
@@ -901,7 +923,10 @@ def process_days(cfg: Config, unit: str, days: list[dt.date], stations: Iterable
                 qc_rows.append(dict(unit=unit, extraction_date=day.isoformat(),
                                     dataset=dataset, status="missing_file"))
     qc_rows.sort(key=lambda r: (r["extraction_date"], r.get("dataset", "")))
-    _write_qc(cfg, unit, qc_rows, rejected)
+    all_unmapped = pd.concat([unmapped[d] for d in sorted(unmapped)] or
+                             [pd.DataFrame(columns=UNMAPPED_COLUMNS)], ignore_index=True)
+    warn_unmapped(all_unmapped, unit)
+    _write_qc(cfg, unit, qc_rows, rejected, all_unmapped)
     return rows, set(written)
 
 
@@ -966,7 +991,7 @@ def build_quarter(cfg: Config, year: int, quarter: int,
         load_fuel_map())
     for day in covered:  # archived days supersede the live files of the same day
         _marker(cfg, f"live-{day:%Y%m%d}").unlink(missing_ok=True)
-        for kind in ("files", "rejected"):
+        for kind in ("files", "rejected", "unmapped"):
             (cfg.qc_dir / "parts" / f"live-{day:%Y%m%d}.{kind}.tsv").unlink(missing_ok=True)
         for dataset in (STATIONS, PRICES):
             (cfg.raw_dir / "live" / f"{dataset}-{day:%Y%m%d}.csv").unlink(missing_ok=True)
@@ -1128,13 +1153,20 @@ def concatenate(cfg: Config, output: Path, single: bool = False) -> int:
     if single:
         single_path = output.with_suffix(".tsv")
         log.info("%s: %d rows", single_path, _assemble(parts, single_path))
-    for kind in ("files", "rejected"):
+    for kind in ("files", "rejected", "unmapped"):
         frames = [pd.read_csv(p, sep="\t", dtype=str, keep_default_na=False)
                   for p in sorted((cfg.qc_dir / "parts").glob(f"*.{kind}.tsv"))]
         if frames:
             qc = pd.concat(frames, ignore_index=True).sort_values(
                 ["extraction_date", "dataset"], kind="stable")
-            name = "qc_files.tsv" if kind == "files" else "rejected_rows.tsv"
+            name = {"files": "qc_files.tsv", "rejected": "rejected_rows.tsv",
+                    "unmapped": "unmapped_fuels.tsv"}[kind]
+            if kind == "unmapped":
+                qc = qc.sort_values(["extraction_date", "descCarburante"], kind="stable")
+                if qc.empty:
+                    (cfg.qc_dir / name).unlink(missing_ok=True)
+                    continue
+                warn_unmapped(qc, f"{cfg.qc_dir / name}")
             qc.to_csv(cfg.qc_dir / name, sep="\t", index=False)
     return rows
 
