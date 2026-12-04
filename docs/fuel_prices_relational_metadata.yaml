@@ -38,6 +38,14 @@ general_notes:
       The schema is engine-neutral. dtype follows the vocabulary of the other metadata
       files; sql_type gives the suggested SQL type (SQLite / PostgreSQL).
 
+  - id: implementation
+    it: >-
+      Database SQLite creato da src/build_relational_db.py (tabella completa) e aggiornato
+      ogni giorno da src/daily_relational_db.py: data/fuel_prices_relational[-<scope>].sqlite.
+    en: >-
+      SQLite database created by src/build_relational_db.py (full table) and updated daily
+      by src/daily_relational_db.py: data/fuel_prices_relational[-<scope>].sqlite.
+
   - id: one_scope_per_database
     it: >-
       Un database contiene un solo ambito geografico (FVG, un elenco di province o ALL),
@@ -95,7 +103,7 @@ general_notes:
 relationships:
 
   - {from: fuel_name.fuel_standard_name,                     to: fuel_standard.fuel_standard_name,                         cardinality: "N:1", optional: true}
-  - {from: daily_detail.performance_run_id,                  to: performance_run.performance_run_id,                       cardinality: "N:1", optional: false}
+  - {from: daily_detail.performance_run_id,                  to: performance_run.performance_run_id,                       cardinality: "N:1", optional: true}
   - {from: station_version.station_id,                       to: station.station_id,                                       cardinality: "N:1", optional: false}
   - {from: station_performance.performance_run_id,           to: performance_run.performance_run_id,                       cardinality: "N:1", optional: false}
   - {from: station_performance.station_id,                   to: station.station_id,                                       cardinality: "N:1", optional: false}
@@ -272,21 +280,24 @@ tables:
       en: quality flag
     keys:
       primary: [qc_flag]
+    row_order:
+      it: Le righe sono nell'ordine in cui i flag compaiono in qc_flags della tabella piatta.
+      en: Rows are in the order the flags appear in the flat table's qc_flags.
     rows:
-      - {qc_flag: price_placeholder,            level: price,        storage: stored,   en: "0.000 or 0.001, or a repeated-digit price of 5 or more (8.888, 9.999)", why_stored: matched on the raw price text}
       - {qc_flag: price_row_repaired,           level: price,        storage: stored,   en: price row had extra delimiters and was repaired, why_stored: raw file property}
-      - {qc_flag: dtcomu_date_only,             level: price,        storage: stored,   en: "dtComu without a time; written as 00:00:00", why_stored: raw format lost}
+      - {qc_flag: price_placeholder,            level: price,        storage: stored,   en: "0.000 or 0.001, or a repeated-digit price of 5 or more (8.888, 9.999)", why_stored: matched on the raw price text}
       - {qc_flag: price_out_of_range,           level: price,        storage: derived,  en: price outside 0.40-5.00 EUR and not a placeholder,      rule: "price NOT BETWEEN 0.40 AND 5.00 AND no price_placeholder flag"}
       - {qc_flag: dtcomu_invalid,               level: price,        storage: derived,  en: dtComu not readable,                                    rule: "price_reported_at IS NULL"}
+      - {qc_flag: dtcomu_date_only,             level: price,        storage: stored,   en: "dtComu without a time; written as 00:00:00", why_stored: raw format lost}
       - {qc_flag: dtcomu_after_extraction_8am,  level: price,        storage: derived,  en: price reported after 08:00 of the extraction date,      rule: "price_reported_at > extraction_date + 08:00"}
       - {qc_flag: dtcomu_older_than_1y,         level: price,        storage: derived,  en: price reported more than 365 days before extraction,    rule: "price_reported_at < extraction_date - 365 days"}
       - {qc_flag: fuel_unmapped,                level: price,        storage: derived,  en: fuel_name not in docs/fuel_name_map.csv,                rule: "fuel_name.fuel_standard_name IS NULL"}
       - {qc_flag: station_row_repaired,         level: station_day,  storage: stored,   en: registry row had extra delimiters and was repaired,     why_stored: raw file property}
+      - {qc_flag: coords_missing,               level: station_day,  storage: derived,  en: latitude or longitude empty in the registry,            rule: "(latitude IS NULL OR longitude IS NULL) AND no coords_invalid flag", limitation: "not rebuilt when one coordinate was invalid and the other missing"}
       - {qc_flag: coords_invalid,               level: station_day,  storage: stored,   en: "latitude or longitude not numeric; emptied",          why_stored: invalid value is emptied}
-      - {qc_flag: coords_missing,               level: station_day,  storage: derived,  en: latitude or longitude empty in the registry,            rule: "(latitude IS NULL OR longitude IS NULL) AND no coords_invalid flag"}
       - {qc_flag: coords_outside_italy,         level: station_day,  storage: derived,  en: "coordinates outside lat 35.0-47.2, lon 6.5-18.6",    rule: "both coordinates present and outside the box"}
-      - {qc_flag: station_missing,              level: station_day,  storage: derived,  en: station not in the registry,                            rule: "station_day.station_version_id IS NULL"}
       - {qc_flag: registry_from_other_day,      level: station_day,  storage: derived,  en: station details from another day of the quarter,        rule: "station_day.registry_date <> extraction_date"}
+      - {qc_flag: station_missing,              level: station_day,  storage: derived,  en: station not in the registry,                            rule: "station_day.station_version_id IS NULL"}
     columns:
 
       - name:      qc_flag
@@ -496,6 +507,21 @@ tables:
           it: 1 se gli impianti autostradali sono confrontati con i pari.
           en: 1 if motorway stations are compared with peers.
 
+      - name:      source
+        label:     {it: Origine, en: Source}
+        dtype:     string
+        sql_type:  TEXT
+        role:      provenance
+        nullable:  false
+        pattern:   "^(file:.+|table|database)$"
+        description:
+          it: >-
+            file:<nome> (file di src/station_flags.py), table (calcolato dalla tabella completa)
+            o database (calcolato dai prezzi già nel database).
+          en: >-
+            file:<name> (a src/station_flags.py file), table (computed from the full table)
+            or database (computed from the prices already in the database).
+
       - name:      computed_at
         label:     {it: Calcolato il, en: Computed at}
         dtype:     datetime
@@ -520,7 +546,7 @@ tables:
     keys:
       primary: [extraction_date]
       foreign:
-        - {columns: [performance_run_id], references: {table: performance_run, column: performance_run_id}}
+        - {columns: [performance_run_id], references: {table: performance_run, column: performance_run_id}, optional: true}
     constraints:
       - it: performance_run.quarter è anteriore a quarter.
         en: performance_run.quarter is earlier than quarter.
@@ -554,14 +580,16 @@ tables:
         dtype:     int64
         sql_type:  INTEGER
         role:      foreign_key
-        nullable:  false
+        nullable:  true
         description:
           it: >-
             Esecuzione di station_performance usata per i prezzi di questo giorno: di norma il
-            trimestre precedente; uno anteriore se quell'archivio non è ancora pubblicato.
+            trimestre precedente; uno anteriore se quello non è disponibile. Vuota se nessun
+            trimestre anteriore è stato valutato (primo trimestre dei dati).
           en: >-
             station_performance run used for this day's prices: normally the previous
-            quarter; an earlier one if that quarter's archive is not published yet.
+            quarter; an earlier one if that is not available. Empty if no earlier quarter
+            has been rated (first quarter of the data).
 
       - name:      scope
         label:     {it: Ambito, en: Scope}
@@ -653,10 +681,14 @@ tables:
         sql_type:  DATE
         format:    "%Y-%m-%d"
         role:      timestamp
-        nullable:  false
+        nullable:  true
         description:
-          it: Prima extraction_date in cui l'impianto ha un prezzo o una riga di anagrafica.
-          en: First extraction_date on which the station has a price or a registry row.
+          it: >-
+            Prima extraction_date in cui l'impianto ha un prezzo. Vuota se l'impianto è noto
+            solo da station_performance.
+          en: >-
+            First extraction_date on which the station has a price. Empty if the station is
+            known only from station_performance.
 
       - name:      last_seen_date
         label:     {it: Ultima comparsa, en: Last seen}
@@ -664,10 +696,10 @@ tables:
         sql_type:  DATE
         format:    "%Y-%m-%d"
         role:      timestamp
-        nullable:  false
+        nullable:  true
         description:
-          it: Ultima extraction_date in cui l'impianto ha un prezzo o una riga di anagrafica.
-          en: Last extraction_date on which the station has a price or a registry row.
+          it: Ultima extraction_date in cui l'impianto ha un prezzo. Vuota come first_seen_date.
+          en: Last extraction_date on which the station has a price. Empty as first_seen_date.
 
   ###################################################################### station_version
 
@@ -1399,7 +1431,7 @@ flat_table_mapping:
     longitude:                   station_version.longitude
     registry_date:               station_day.registry_date
     source_prices:               daily_detail.source_prices
-    source_registry:             daily_detail.source_registry
+    source_registry:             "daily_detail.source_registry (empty if station_missing; the day's file even for registry_from_other_day)"
     qc_flags:                    "price_qc_flag_all.qc_flag, comma-aggregated"
     station_flag:                "station_performance.flag (no row = absent)"
     station_untrustworthy:       "station_performance.untrustworthy (no row = 0)"

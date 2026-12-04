@@ -33,6 +33,10 @@ station_performance ──► station ◄──────┘    │
 
 Tables are listed in load order. There are no circular references.
 
+Built by [`src/build_relational_db.py`](../src/build_relational_db.py) and updated
+daily by [`src/daily_relational_db.py`](../src/daily_relational_db.py)
+(see [`relational_db.md`](relational_db.md)).
+
 ## Notes
 
 - Engine-neutral. Suggested SQL types (SQLite / PostgreSQL) are in the YAML (`sql_type`).
@@ -85,6 +89,8 @@ From [`fuel_name_map.csv`](fuel_name_map.csv). Every published name is present.
 | `registry_from_other_day` | station_day | derived | `station_day.registry_date` ≠ `extraction_date` |
 
 Columns: `qc_flag`, `level`, `storage`, `rule` (empty when stored), `description_en`.
+Rows are stored in the order the flags appear in the flat `qc_flags`.
+`coords_missing` is not rebuilt when one coordinate was invalid and the other missing.
 
 ## `performance_run`
 
@@ -104,6 +110,7 @@ The shares depend on the thresholds and on the peers, so they depend on the scop
 | `clear_below` | decimal | no | Default 0.3 |
 | `min_days` | int | no | Default 14 |
 | `motorway_peers` | 0/1 | no | Default 0 |
+| `source` | string | no | `file:<name>` (a `station_flags.py` file), `table` (computed from the full table) or `database` |
 | `computed_at` | datetime | no | When the run was computed or loaded |
 
 ## `daily_detail`
@@ -112,7 +119,7 @@ The shares depend on the thresholds and on the peers, so they depend on the scop
 |---|---|---|---|
 | `extraction_date` | date | no | Day the prices refer to (08:00 snapshot) |
 | `quarter` | `YYYYQN` | no | Quarter of `extraction_date` |
-| `performance_run_id` | → `performance_run` | no | Run used for this day; normally the previous quarter |
+| `performance_run_id` | → `performance_run` | yes | Run used for this day; normally the previous quarter. Empty if no earlier quarter is rated |
 | `scope` | string | no | `FVG`, `ALL` or provinces joined by `_` |
 | `source_prices` | string | no | `archive:YYYY_Q`, `correction:<zip>` or `live:<file>` |
 | `source_registry` | string | yes | Same, for the registry file |
@@ -124,8 +131,8 @@ The shares depend on the thresholds and on the peers, so they depend on the scop
 | Column | Type | Null | Description |
 |---|---|---|---|
 | `station_id` | int | no | MIMIT station code (`idImpianto`), stable over time |
-| `first_seen_date` | date | no | First extraction date with a price or registry row |
-| `last_seen_date` | date | no | Last extraction date with a price or registry row |
+| `first_seen_date` | date | yes | First extraction date with a price; empty if known only from `station_performance` |
+| `last_seen_date` | date | yes | Last extraction date with a price |
 
 The current version is the view `current_station_version`.
 
@@ -222,7 +229,7 @@ and `dtcomu_date_only`.
 | `fuel_class` | `fuel_standard` |
 | `operator` … `longitude` | `station_version` via `station_day` |
 | `registry_date` | `station_day` |
-| `source_prices`, `source_registry` | `daily_detail` |
+| `source_prices`, `source_registry` | `daily_detail` (`source_registry` is the day's file, empty if `station_missing`) |
 | `qc_flags` | `price_qc_flag_all`, comma-aggregated |
 | `station_flags_quarter` | `performance_run.quarter` via `daily_detail` |
 | `station_flag`, `station_untrustworthy`, `station_flag_held_by_band`, shares, `station_flag_days` | `station_performance` on (`station_id`, `daily_detail.performance_run_id`); no row → `absent`, 0, 0, empty |
