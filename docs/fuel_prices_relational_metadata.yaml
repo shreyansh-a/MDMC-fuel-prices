@@ -1,0 +1,1442 @@
+######################################################################## <document>
+
+schema_version: "2.0"
+
+document:
+
+  title:
+    it: Metadati del database relazionale dei prezzi carburanti
+    en: Metadata of the relational fuel price database
+
+  context:
+    it: >-
+      Scompone la tabella giornaliera con flag (fuel_prices_flagged_metadata.yaml) in tabelle
+      normalizzate: impianti e loro versioni storiche, impianto per giorno, prestazioni
+      trimestrali e relative esecuzioni, dettagli delle estrazioni, prezzi, carburanti e
+      flag di qualità. Le viste ricostruiscono i valori calcolabili e la tabella piatta.
+    en: >-
+      Splits the flagged daily table (fuel_prices_flagged_metadata.yaml) into normalized
+      tables: stations and their historical versions, station per day, quarterly
+      performance and the runs that produced it, extraction details, prices, fuels and
+      quality flags. Views rebuild the derivable values and the flat table.
+
+  derived_from:   fuel_prices_flagged_metadata.yaml
+  documentation:  [daily_pipeline.md, station_flags.md, fuel_name_map.md, data_sanification_report.md]
+  raw_metadata:   fuel_prices_metadata.yaml
+  languages:      [it, en]
+
+
+######################################################################## <general-notes>
+
+general_notes:
+
+  - id: engine_neutral
+    it: >-
+      Lo schema non dipende dal motore. I tipi (dtype) seguono il vocabolario degli altri
+      file di metadati; sql_type indica il tipo SQL consigliato (SQLite / PostgreSQL).
+    en: >-
+      The schema is engine-neutral. dtype follows the vocabulary of the other metadata
+      files; sql_type gives the suggested SQL type (SQLite / PostgreSQL).
+
+  - id: implementation
+    it: >-
+      Database SQLite creato da src/build_relational_db.py (tabella completa) e aggiornato
+      ogni giorno da src/daily_relational_db.py: data/fuel_prices_relational[-<scope>].sqlite.
+    en: >-
+      SQLite database created by src/build_relational_db.py (full table) and updated daily
+      by src/daily_relational_db.py: data/fuel_prices_relational[-<scope>].sqlite.
+
+  - id: one_scope_per_database
+    it: >-
+      Un database contiene un solo ambito geografico (FVG, un elenco di province o ALL),
+      registrato in daily_detail.scope e performance_run.scope.
+    en: >-
+      A database holds one geographic scope (FVG, a list of provinces, or ALL), recorded
+      in daily_detail.scope and performance_run.scope.
+
+  - id: values_as_published
+    it: >-
+      I valori sono quelli pubblicati da MIMIT, ripuliti solo da difetti tecnici. Le righe
+      con problemi sono segnalate con flag di qualità, mai modificate o eliminate.
+    en: >-
+      Values are as published by MIMIT, cleaned of technical defects only. Rows with
+      problems are labelled with quality flags, never altered or dropped.
+
+  - id: store_only_what_cannot_be_derived
+    it: >-
+      Un flag di qualità è memorizzato solo se non è ricalcolabile dalle colonne memorizzate;
+      gli altri sono calcolati dalla vista price_qc_flag_all (qc_flag.storage = derived).
+    en: >-
+      A quality flag is stored only if it cannot be recomputed from stored columns; the
+      others are computed by the view price_qc_flag_all (qc_flag.storage = derived).
+
+  - id: station_level_vs_price_level
+    it: >-
+      Ciò che dipende da (giorno, impianto) sta in station_day e station_day_qc_flag;
+      ciò che dipende anche da carburante e modalità di servizio sta in fuel_price.
+    en: >-
+      What depends on (day, station) lives in station_day and station_day_qc_flag;
+      what also depends on fuel and service mode lives in fuel_price.
+
+  - id: slowly_changing_station
+    it: >-
+      I dettagli dell'impianto sono storicizzati (dimensione a variazione lenta, tipo 2):
+      ogni modifica di un attributo tracciato apre una nuova station_version. Gli
+      intervalli di validità sono semiaperti [valid_from, valid_to); la versione corrente
+      ha valid_to vuoto.
+    en: >-
+      Station details are historized (slowly changing dimension, type 2): any change of
+      a tracked attribute opens a new station_version. Validity intervals are half-open
+      [valid_from, valid_to); the current version has an empty valid_to.
+
+  - id: performance_previous_quarter
+    it: >-
+      I prezzi di un giorno usano le prestazioni dell'esecuzione daily_detail.performance_run_id
+      (di norma il trimestre precedente), non del giorno di estrazione.
+    en: >-
+      A day's prices use the performance of run daily_detail.performance_run_id (normally
+      the previous quarter), not of the extraction date.
+
+
+######################################################################## <relationships>
+
+relationships:
+
+  - {from: fuel_name.fuel_standard_name,                     to: fuel_standard.fuel_standard_name,                         cardinality: "N:1", optional: true}
+  - {from: daily_detail.performance_run_id,                  to: performance_run.performance_run_id,                       cardinality: "N:1", optional: true}
+  - {from: station_version.station_id,                       to: station.station_id,                                       cardinality: "N:1", optional: false}
+  - {from: station_performance.performance_run_id,           to: performance_run.performance_run_id,                       cardinality: "N:1", optional: false}
+  - {from: station_performance.station_id,                   to: station.station_id,                                       cardinality: "N:1", optional: false}
+  - {from: station_day.extraction_date,                      to: daily_detail.extraction_date,                             cardinality: "N:1", optional: false}
+  - {from: station_day.station_id,                           to: station.station_id,                                       cardinality: "N:1", optional: false}
+  - {from: station_day.station_version_id,                   to: station_version.station_version_id,                       cardinality: "N:1", optional: true}
+  - {from: "station_day_qc_flag.(extraction_date, station_id)", to: "station_day.(extraction_date, station_id)",            cardinality: "N:1", optional: false}
+  - {from: station_day_qc_flag.qc_flag,                      to: qc_flag.qc_flag,                                          cardinality: "N:1", optional: false}
+  - {from: "fuel_price.(extraction_date, station_id)",       to: "station_day.(extraction_date, station_id)",              cardinality: "N:1", optional: false}
+  - {from: fuel_price.fuel_name,                             to: fuel_name.fuel_name,                                      cardinality: "N:1", optional: false}
+  - {from: "fuel_price_qc_flag.(extraction_date, station_id, fuel_name, self_service)", to: "fuel_price.(extraction_date, station_id, fuel_name, self_service)", cardinality: "N:1", optional: false}
+  - {from: fuel_price_qc_flag.qc_flag,                       to: qc_flag.qc_flag,                                          cardinality: "N:1", optional: false}
+  - from:         [station_day.station_id, daily_detail.performance_run_id]
+    to:           [station_performance.station_id, station_performance.performance_run_id]
+    cardinality:  "N:1"
+    optional:     true
+    it: >-
+      Join a due passi (impianto-giorno → estrazione → prestazione), non una chiave esterna.
+      Nessuna riga quando l'impianto non ha prezzi nel trimestre (ex flag "absent").
+    en: >-
+      Two-step join (station-day → extraction → performance), not a foreign key. No row
+      when the station had no prices in that quarter (formerly flag "absent").
+
+load_order:
+  - fuel_standard
+  - fuel_name
+  - qc_flag
+  - performance_run
+  - daily_detail
+  - station
+  - station_version
+  - station_performance
+  - station_day
+  - station_day_qc_flag
+  - fuel_price
+  - fuel_price_qc_flag
+
+
+######################################################################## <tables>
+
+tables:
+
+  ###################################################################### fuel_standard
+
+  - name: fuel_standard
+    description:
+      it: Carburanti standard EN 16942, con classe e unità di prezzo. Tabella di riferimento fissa.
+      en: EN 16942 standard fuels, with class and price unit. Fixed reference table.
+    grain:
+      it: carburante standard
+      en: standard fuel
+    keys:
+      primary: [fuel_standard_name]
+    rows:
+      - {fuel_standard_name: E5,   fuel_class: petrol,       unit: EUR/l,   it: Benzina fino a 5% etanolo,   en: "Petrol, up to 5% ethanol"}
+      - {fuel_standard_name: B7,   fuel_class: diesel,       unit: EUR/l,   it: Gasolio fino a 7% biodiesel, en: "Diesel, up to 7% biodiesel"}
+      - {fuel_standard_name: XTL,  fuel_class: diesel,       unit: EUR/l,   it: Gasolio paraffinico (HVO),   en: Paraffinic diesel (HVO)}
+      - {fuel_standard_name: LPG,  fuel_class: lpg,          unit: EUR/l,   it: GPL,                         en: Liquefied petroleum gas}
+      - {fuel_standard_name: CNG,  fuel_class: natural_gas,  unit: EUR/kg,  it: Metano compresso,            en: Compressed natural gas}
+      - {fuel_standard_name: LNG,  fuel_class: natural_gas,  unit: EUR/kg,  it: Metano liquefatto,           en: Liquefied natural gas}
+    columns:
+
+      - name:      fuel_standard_name
+        label:     {it: Carburante EN 16942, en: EN 16942 fuel}
+        dtype:     string
+        sql_type:  TEXT
+        role:      identifier
+        nullable:  false
+        description:
+          it: Etichetta EN 16942.
+          en: EN 16942 label.
+
+      - name:      fuel_class
+        label:     {it: Classe carburante, en: Fuel class}
+        dtype:     category
+        sql_type:  TEXT
+        role:      categorical
+        nullable:  false
+        allowed_values:
+          - {value: petrol,       it: Benzina, en: Petrol}
+          - {value: diesel,       it: Gasolio, en: Diesel}
+          - {value: lpg,          it: GPL,     en: LPG}
+          - {value: natural_gas,  it: Metano,  en: Natural gas}
+        description:
+          it: Classe del carburante.
+          en: Fuel class.
+
+      - name:      unit
+        label:     {it: Unità di prezzo, en: Price unit}
+        dtype:     category
+        sql_type:  TEXT
+        role:      categorical
+        nullable:  false
+        allowed_values:
+          - {value: EUR/l}
+          - {value: EUR/kg}
+        description:
+          it: Unità di fuel_price.price per questo carburante.
+          en: Unit of fuel_price.price for this fuel.
+
+      - name:      description_it
+        label:     {it: Descrizione (it), en: Description (it)}
+        dtype:     string
+        sql_type:  TEXT
+        role:      text
+        nullable:  false
+        description:
+          it: Descrizione in italiano.
+          en: Italian description.
+
+      - name:      description_en
+        label:     {it: Descrizione (en), en: Description (en)}
+        dtype:     string
+        sql_type:  TEXT
+        role:      text
+        nullable:  false
+        description:
+          it: Descrizione in inglese.
+          en: English description.
+
+  ###################################################################### fuel_name
+
+  - name: fuel_name
+    description:
+      it: >-
+        Ogni nome di carburante pubblicato e il suo carburante standard (docs/fuel_name_map.csv).
+        I nomi non mappati sono inseriti con fuel_standard_name vuoto.
+      en: >-
+        Every published fuel name and its standard fuel (docs/fuel_name_map.csv).
+        Unmapped names are inserted with an empty fuel_standard_name.
+    grain:
+      it: nome carburante pubblicato
+      en: published fuel name
+    source_file: docs/fuel_name_map.csv
+    keys:
+      primary: [fuel_name]
+      foreign:
+        - {columns: [fuel_standard_name], references: {table: fuel_standard, column: fuel_standard_name}, optional: true}
+    columns:
+
+      - name:      fuel_name
+        label:     {it: Nome carburante, en: Fuel name}
+        dtype:     string
+        sql_type:  TEXT
+        role:      identifier
+        nullable:  false
+        source:    "descCarburante"
+        description:
+          it: Nome del carburante come pubblicato (spesso un marchio commerciale). Sensibile alle maiuscole.
+          en: Fuel name as published (often a brand name). Case sensitive.
+
+      - name:      fuel_standard_name
+        label:     {it: Carburante EN 16942, en: EN 16942 fuel}
+        dtype:     string
+        sql_type:  TEXT
+        role:      foreign_key
+        nullable:  true
+        description:
+          it: Carburante standard. Vuoto = nome non mappato (flag derivato fuel_unmapped).
+          en: Standard fuel. Empty = name not mapped (derived flag fuel_unmapped).
+
+  ###################################################################### qc_flag
+
+  - name: qc_flag
+    description:
+      it: >-
+        Vocabolario dei flag di qualità. level dice se il flag riguarda il prezzo o
+        l'impianto-giorno; storage dice se è memorizzato o calcolato dalla vista.
+      en: >-
+        Vocabulary of the quality flags. level says whether a flag concerns the price or
+        the station-day; storage says whether it is stored or computed by the view.
+    grain:
+      it: flag di qualità
+      en: quality flag
+    keys:
+      primary: [qc_flag]
+    row_order:
+      it: Le righe sono nell'ordine in cui i flag compaiono in qc_flags della tabella piatta.
+      en: Rows are in the order the flags appear in the flat table's qc_flags.
+    rows:
+      - {qc_flag: price_row_repaired,           level: price,        storage: stored,   en: price row had extra delimiters and was repaired, why_stored: raw file property}
+      - {qc_flag: price_placeholder,            level: price,        storage: stored,   en: "0.000 or 0.001, or a repeated-digit price of 5 or more (8.888, 9.999)", why_stored: matched on the raw price text}
+      - {qc_flag: price_out_of_range,           level: price,        storage: derived,  en: price outside 0.40-5.00 EUR and not a placeholder,      rule: "price NOT BETWEEN 0.40 AND 5.00 AND no price_placeholder flag"}
+      - {qc_flag: dtcomu_invalid,               level: price,        storage: derived,  en: dtComu not readable,                                    rule: "price_reported_at IS NULL"}
+      - {qc_flag: dtcomu_date_only,             level: price,        storage: stored,   en: "dtComu without a time; written as 00:00:00", why_stored: raw format lost}
+      - {qc_flag: dtcomu_after_extraction_8am,  level: price,        storage: derived,  en: price reported after 08:00 of the extraction date,      rule: "price_reported_at > extraction_date + 08:00"}
+      - {qc_flag: dtcomu_older_than_1y,         level: price,        storage: derived,  en: price reported more than 365 days before extraction,    rule: "price_reported_at < extraction_date - 365 days"}
+      - {qc_flag: fuel_unmapped,                level: price,        storage: derived,  en: fuel_name not in docs/fuel_name_map.csv,                rule: "fuel_name.fuel_standard_name IS NULL"}
+      - {qc_flag: station_row_repaired,         level: station_day,  storage: stored,   en: registry row had extra delimiters and was repaired,     why_stored: raw file property}
+      - {qc_flag: coords_missing,               level: station_day,  storage: derived,  en: latitude or longitude empty in the registry,            rule: "(latitude IS NULL OR longitude IS NULL) AND no coords_invalid flag", limitation: "not rebuilt when one coordinate was invalid and the other missing"}
+      - {qc_flag: coords_invalid,               level: station_day,  storage: stored,   en: "latitude or longitude not numeric; emptied",          why_stored: invalid value is emptied}
+      - {qc_flag: coords_outside_italy,         level: station_day,  storage: derived,  en: "coordinates outside lat 35.0-47.2, lon 6.5-18.6",    rule: "both coordinates present and outside the box"}
+      - {qc_flag: registry_from_other_day,      level: station_day,  storage: derived,  en: station details from another day of the quarter,        rule: "station_day.registry_date <> extraction_date"}
+      - {qc_flag: station_missing,              level: station_day,  storage: derived,  en: station not in the registry,                            rule: "station_day.station_version_id IS NULL"}
+    columns:
+
+      - name:      qc_flag
+        label:     {it: Flag, en: Flag}
+        dtype:     string
+        sql_type:  TEXT
+        role:      identifier
+        nullable:  false
+        description:
+          it: Codice del flag, come in qc_flags della tabella piatta.
+          en: Flag code, as in the flat table's qc_flags.
+
+      - name:      level
+        label:     {it: Livello, en: Level}
+        dtype:     category
+        sql_type:  TEXT
+        role:      categorical
+        nullable:  false
+        allowed_values:
+          - {value: price,        en: "concerns one price (fuel_price_qc_flag)"}
+          - {value: station_day,  en: "concerns the station on that day (station_day_qc_flag)"}
+        description:
+          it: A cosa si riferisce il flag.
+          en: What the flag refers to.
+
+      - name:      storage
+        label:     {it: Memorizzazione, en: Storage}
+        dtype:     category
+        sql_type:  TEXT
+        role:      categorical
+        nullable:  false
+        allowed_values:
+          - {value: stored,   en: written to a *_qc_flag table at load time}
+          - {value: derived,  en: computed by the view price_qc_flag_all; never stored}
+        description:
+          it: Se il flag è memorizzato o calcolato.
+          en: Whether the flag is stored or computed.
+
+      - name:      rule
+        label:     {it: Regola, en: Rule}
+        dtype:     string
+        sql_type:  TEXT
+        role:      text
+        nullable:  true
+        description:
+          it: Condizione che calcola un flag derivato. Vuota per i flag memorizzati.
+          en: Condition computing a derived flag. Empty for stored flags.
+
+      - name:      description_en
+        label:     {it: Descrizione (en), en: Description (en)}
+        dtype:     string
+        sql_type:  TEXT
+        role:      text
+        nullable:  false
+        description:
+          it: Significato del flag, in inglese.
+          en: Meaning of the flag, in English.
+
+  ###################################################################### performance_run
+
+  - name: performance_run
+    description:
+      it: >-
+        Un'esecuzione di src/station_flags.py per un trimestre, con le soglie usate. Le
+        quote dipendono dalle soglie e dai pari, quindi dall'ambito.
+      en: >-
+        One run of src/station_flags.py for a quarter, with the thresholds used. The shares
+        depend on the thresholds and on the peers, hence on the scope.
+    grain:
+      it: trimestre × ambito × soglie
+      en: quarter × scope × thresholds
+    source_file: "data/flags/station_flags-YYYYQN-<provinces>.csv"
+    keys:
+      primary: [performance_run_id]
+      unique:
+        - [quarter, scope]
+    columns:
+
+      - name:      performance_run_id
+        label:     {it: ID esecuzione, en: Run ID}
+        dtype:     int64
+        sql_type:  INTEGER
+        role:      identifier
+        nullable:  false
+        description:
+          it: Chiave surrogata.
+          en: Surrogate key.
+
+      - name:      quarter
+        label:     {it: Trimestre, en: Quarter}
+        dtype:     string
+        sql_type:  TEXT
+        role:      period
+        nullable:  false
+        pattern:   "^\\d{4}Q[1-4]$"
+        description:
+          it: Trimestre valutato.
+          en: Quarter rated.
+
+      - name:      scope
+        label:     {it: Ambito, en: Scope}
+        dtype:     string
+        sql_type:  TEXT
+        role:      categorical
+        nullable:  false
+        pattern:   "^(FVG|ALL|[A-Z]{2}(_[A-Z]{2})*)$"
+        description:
+          it: Province su cui sono stati calcolati i pari.
+          en: Provinces the peers were computed over.
+
+      - name:      stale_days
+        label:     {it: Giorni prima di non aggiornato, en: Stale days}
+        dtype:     float64
+        sql_type:  REAL
+        role:      parameter
+        nullable:  false
+        default:   7
+        description:
+          it: Un prezzo comunicato da più di questi giorni alle 08:00 è non aggiornato.
+          en: A price reported more than this many days before 08:00 is not updated.
+
+      - name:      plausible_min
+        label:     {it: Prezzo plausibile minimo, en: Plausible minimum}
+        dtype:     decimal
+        sql_type:  "NUMERIC(6,3)"
+        role:      parameter
+        nullable:  false
+        default:   0.5
+        description:
+          it: Limite inferiore dei prezzi plausibili (EUR per l o kg).
+          en: Lower bound of plausible prices (EUR per l or kg).
+
+      - name:      plausible_max
+        label:     {it: Prezzo plausibile massimo, en: Plausible maximum}
+        dtype:     decimal
+        sql_type:  "NUMERIC(6,3)"
+        role:      parameter
+        nullable:  false
+        default:   5.0
+        description:
+          it: Limite superiore dei prezzi plausibili (EUR per l o kg).
+          en: Upper bound of plausible prices (EUR per l or kg).
+
+      - name:      far_from_peers
+        label:     {it: Scarto dai pari, en: Far from peers}
+        dtype:     decimal
+        sql_type:  "NUMERIC(4,3)"
+        role:      parameter
+        nullable:  false
+        default:   0.15
+        description:
+          it: Scarto relativo dalla mediana dei pari oltre cui un prezzo non è plausibile.
+          en: Relative deviation from the peer median beyond which a price is implausible.
+
+      - name:      min_peers
+        label:     {it: Pari minimi, en: Minimum peers}
+        dtype:     int64
+        sql_type:  INTEGER
+        role:      parameter
+        nullable:  false
+        default:   5
+        description:
+          it: Dimensione minima del gruppo di pari.
+          en: Smallest peer group whose median is used.
+
+      - name:      regular
+        label:     {it: Quota per segnalare, en: Flag share}
+        dtype:     decimal
+        sql_type:  "NUMERIC(4,3)"
+        role:      parameter
+        nullable:  false
+        default:   0.5
+        description:
+          it: Quota di giorni con un problema da cui l'impianto è segnalato.
+          en: Share of days with a problem from which a station is flagged.
+
+      - name:      clear_below
+        label:     {it: Soglia della banda, en: Band threshold}
+        dtype:     decimal
+        sql_type:  "NUMERIC(4,3)"
+        role:      parameter
+        nullable:  false
+        default:   0.3
+        description:
+          it: Un flag del trimestre prima resta finché la quota non scende sotto questo valore.
+          en: A flag of the previous quarter stays until the share falls below this.
+
+      - name:      min_days
+        label:     {it: Giorni minimi, en: Minimum days}
+        dtype:     int64
+        sql_type:  INTEGER
+        role:      parameter
+        nullable:  false
+        default:   14
+        description:
+          it: Impianti con prezzi in meno giorni non sono classificati.
+          en: Stations with prices on fewer days are not classified.
+
+      - name:      motorway_peers
+        label:     {it: Pari autostradali, en: Motorway peers}
+        dtype:     int8
+        sql_type:  INTEGER
+        role:      parameter
+        nullable:  false
+        default:   0
+        description:
+          it: 1 se gli impianti autostradali sono confrontati con i pari.
+          en: 1 if motorway stations are compared with peers.
+
+      - name:      source
+        label:     {it: Origine, en: Source}
+        dtype:     string
+        sql_type:  TEXT
+        role:      provenance
+        nullable:  false
+        pattern:   "^(file:.+|table|database)$"
+        description:
+          it: >-
+            file:<nome> (file di src/station_flags.py), table (calcolato dalla tabella completa)
+            o database (calcolato dai prezzi già nel database).
+          en: >-
+            file:<name> (a src/station_flags.py file), table (computed from the full table)
+            or database (computed from the prices already in the database).
+
+      - name:      computed_at
+        label:     {it: Calcolato il, en: Computed at}
+        dtype:     datetime
+        sql_type:  TIMESTAMP
+        format:    "%Y-%m-%dT%H:%M:%S"
+        timezone:  Europe/Rome (local time, no offset)
+        role:      provenance
+        nullable:  false
+        description:
+          it: Quando l'esecuzione è stata calcolata o caricata.
+          en: When the run was computed or loaded.
+
+  ###################################################################### daily_detail
+
+  - name: daily_detail
+    description:
+      it: Una riga per giorno di estrazione caricato, con trimestre, fonti e prestazioni usate.
+      en: One row per loaded extraction date, with its quarter, sources and the performance used.
+    grain:
+      it: giorno di estrazione
+      en: extraction date
+    keys:
+      primary: [extraction_date]
+      foreign:
+        - {columns: [performance_run_id], references: {table: performance_run, column: performance_run_id}, optional: true}
+    constraints:
+      - it: performance_run.quarter è anteriore a quarter.
+        en: performance_run.quarter is earlier than quarter.
+    columns:
+
+      - name:      extraction_date
+        label:     {it: Data di estrazione, en: Extraction date}
+        dtype:     date
+        sql_type:  DATE
+        format:    "%Y-%m-%d"
+        role:      identifier
+        nullable:  false
+        source:    "prezzo_alle_8: preamble 'Estrazione del YYYY-MM-DD', else file name"
+        description:
+          it: Giorno a cui si riferiscono i prezzi (fotografia delle 08:00). Pubblicato il giorno dopo.
+          en: Day the prices refer to (08:00 snapshot). Published the next day.
+
+      - name:      quarter
+        label:     {it: Trimestre, en: Quarter}
+        dtype:     string
+        sql_type:  TEXT
+        role:      period
+        nullable:  false
+        pattern:   "^\\d{4}Q[1-4]$"
+        description:
+          it: Trimestre di extraction_date.
+          en: Quarter of extraction_date.
+
+      - name:      performance_run_id
+        label:     {it: Esecuzione prestazioni, en: Performance run}
+        dtype:     int64
+        sql_type:  INTEGER
+        role:      foreign_key
+        nullable:  true
+        description:
+          it: >-
+            Esecuzione di station_performance usata per i prezzi di questo giorno: di norma il
+            trimestre precedente; uno anteriore se quello non è disponibile. Vuota se nessun
+            trimestre anteriore è stato valutato (primo trimestre dei dati).
+          en: >-
+            station_performance run used for this day's prices: normally the previous
+            quarter; an earlier one if that is not available. Empty if no earlier quarter
+            has been rated (first quarter of the data).
+
+      - name:      scope
+        label:     {it: Ambito, en: Scope}
+        dtype:     string
+        sql_type:  TEXT
+        role:      categorical
+        nullable:  false
+        pattern:   "^(FVG|ALL|[A-Z]{2}(_[A-Z]{2})*)$"
+        description:
+          it: Province caricate (FVG = GO, PN, TS, UD). Uguale per tutto il database.
+          en: Provinces loaded (FVG = GO, PN, TS, UD). The same for the whole database.
+
+      - name:      source_prices
+        label:     {it: Fonte prezzi, en: Prices source}
+        dtype:     string
+        sql_type:  TEXT
+        role:      provenance
+        nullable:  false
+        pattern:   "^(archive:\\d{4}_[1-4]|correction:.+|live:.+)$"
+        description:
+          it: >-
+            Origine del file dei prezzi: archive:YYYY_Q (archivio trimestrale),
+            correction:<zip> (file di correzione) o live:<file> (file del giorno).
+          en: >-
+            Where the price file came from: archive:YYYY_Q (quarterly archive),
+            correction:<zip> (correction file) or live:<file> (daily live file).
+
+      - name:      source_registry
+        label:     {it: Fonte anagrafica, en: Registry source}
+        dtype:     string
+        sql_type:  TEXT
+        role:      provenance
+        nullable:  true
+        pattern:   "^(archive:\\d{4}_[1-4]|correction:.+|live:.+)$"
+        description:
+          it: Origine del file di anagrafica del giorno. Vuota se non disponibile.
+          en: Where the day's registry file came from. Empty if unavailable.
+
+      - name:         price_rows
+        label:        {it: Righe prezzo, en: Price rows}
+        dtype:        int64
+        sql_type:     INTEGER
+        role:         quality
+        nullable:     false
+        valid_range:  [0, null]
+        description:
+          it: Numero di righe di fuel_price per questa data, per controllare il caricamento.
+          en: Number of fuel_price rows for this date, to check the load.
+
+      - name:      loaded_at
+        label:     {it: Caricato il, en: Loaded at}
+        dtype:     datetime
+        sql_type:  TIMESTAMP
+        format:    "%Y-%m-%dT%H:%M:%S"
+        timezone:  Europe/Rome (local time, no offset)
+        role:      provenance
+        nullable:  false
+        description:
+          it: Quando il giorno è stato caricato nel database. Un nuovo caricamento lo sostituisce.
+          en: When the day was loaded into the database. Reloading a day replaces it.
+
+  ###################################################################### station
+
+  - name: station
+    description:
+      it: Un impianto MIMIT, identificato dal suo codice stabile.
+      en: One MIMIT station, identified by its stable code.
+    grain:
+      it: impianto
+      en: station
+    keys:
+      primary: [station_id]
+    columns:
+
+      - name:      station_id
+        label:     {it: ID impianto, en: Station ID}
+        dtype:     int64
+        sql_type:  INTEGER
+        role:      identifier
+        nullable:  false
+        source:    "idImpianto"
+        description:
+          it: Codice MIMIT dell'impianto, stabile nel tempo.
+          en: MIMIT station code, stable over time.
+
+      - name:      first_seen_date
+        label:     {it: Prima comparsa, en: First seen}
+        dtype:     date
+        sql_type:  DATE
+        format:    "%Y-%m-%d"
+        role:      timestamp
+        nullable:  true
+        description:
+          it: >-
+            Prima extraction_date in cui l'impianto ha un prezzo. Vuota se l'impianto è noto
+            solo da station_performance.
+          en: >-
+            First extraction_date on which the station has a price. Empty if the station is
+            known only from station_performance.
+
+      - name:      last_seen_date
+        label:     {it: Ultima comparsa, en: Last seen}
+        dtype:     date
+        sql_type:  DATE
+        format:    "%Y-%m-%d"
+        role:      timestamp
+        nullable:  true
+        description:
+          it: Ultima extraction_date in cui l'impianto ha un prezzo. Vuota come first_seen_date.
+          en: Last extraction_date on which the station has a price. Empty as first_seen_date.
+
+  ###################################################################### station_version
+
+  - name: station_version
+    description:
+      it: >-
+        I dettagli dell'impianto che possono cambiare nel tempo, con il periodo in cui sono
+        validi. Una nuova versione nasce quando cambia almeno un attributo tracciato.
+      en: >-
+        The station details that can change over time, with the period they are valid for.
+        A new version starts when at least one tracked attribute changes.
+    grain:
+      it: impianto × periodo con dettagli invariati
+      en: station × period with unchanged details
+    keys:
+      primary: [station_version_id]
+      unique:
+        - [station_id, version_number]
+        - [station_id, valid_from]
+      foreign:
+        - {columns: [station_id], references: {table: station, column: station_id}}
+    indexes:
+      - columns:  [station_id]
+        unique:   true
+        where:    "valid_to IS NULL"
+        it: Al più una versione corrente per impianto (indice unico parziale).
+        en: At most one current version per station (partial unique index).
+    tracked_attributes: [operator, brand, station_type, station_name, address, municipality, province, latitude, longitude]
+    constraints:
+      - it: Per ogni station_id gli intervalli [valid_from, valid_to) non si sovrappongono e sono contigui.
+        en: For each station_id the intervals [valid_from, valid_to) do not overlap and are contiguous.
+      - it: Due versioni consecutive differiscono in almeno un attributo tracciato (vuoto = vuoto).
+        en: Two consecutive versions differ in at least one tracked attribute (empty equals empty).
+    columns:
+
+      - name:      station_version_id
+        label:     {it: ID versione, en: Version ID}
+        dtype:     int64
+        sql_type:  INTEGER
+        role:      identifier
+        nullable:  false
+        description:
+          it: Chiave surrogata, assegnata in ordine di inserimento.
+          en: Surrogate key, assigned in insertion order.
+
+      - name:      station_id
+        label:     {it: ID impianto, en: Station ID}
+        dtype:     int64
+        sql_type:  INTEGER
+        role:      foreign_key
+        nullable:  false
+        description:
+          it: Impianto a cui appartiene la versione.
+          en: Station the version belongs to.
+
+      - name:         version_number
+        label:        {it: Numero versione, en: Version number}
+        dtype:        int64
+        sql_type:     INTEGER
+        role:         ordinal
+        nullable:     false
+        valid_range:  [1, null]
+        description:
+          it: 1 per la prima versione dell'impianto, poi +1 a ogni modifica.
+          en: 1 for the station's first version, then +1 at each change.
+
+      - name:      valid_from
+        label:     {it: Valido dal, en: Valid from}
+        dtype:     date
+        sql_type:  DATE
+        format:    "%Y-%m-%d"
+        role:      timestamp
+        nullable:  false
+        description:
+          it: Prima data di anagrafica con questi dettagli. Inclusa.
+          en: First registry date with these details. Inclusive.
+
+      - name:      valid_to
+        label:     {it: Valido fino al, en: Valid to}
+        dtype:     date
+        sql_type:  DATE
+        format:    "%Y-%m-%d"
+        role:      timestamp
+        nullable:  true
+        description:
+          it: >-
+            valid_from della versione successiva. Esclusa. Vuota per la versione corrente.
+            Un impianto assente dall'anagrafica per alcuni giorni non chiude la versione.
+          en: >-
+            valid_from of the next version. Exclusive. Empty for the current version.
+            A station missing from the registry for some days does not close the version.
+
+      - name:      operator
+        label:     {it: Gestore, en: Operator}
+        dtype:     string
+        sql_type:  TEXT
+        role:      text
+        nullable:  true
+        source:    "Gestore"
+        description:
+          it: Ragione sociale dell'impresa che gestisce l'impianto.
+          en: Legal name of the company operating the station.
+
+      - name:      brand
+        label:     {it: Bandiera, en: Brand}
+        dtype:     string
+        sql_type:  TEXT
+        role:      categorical
+        nullable:  true
+        source:    "Bandiera"
+        description:
+          it: Insegna dell'impianto, o "Pompe Bianche" per gli indipendenti.
+          en: Station brand, or "Pompe Bianche" for independent stations.
+
+      - name:      station_type
+        label:     {it: Tipo impianto, en: Station type}
+        dtype:     category
+        sql_type:  TEXT
+        role:      categorical
+        nullable:  true
+        source:    "Tipo Impianto"
+        allowed_values:
+          - {value: Stradale,        it: Stradale,        en: Ordinary road}
+          - {value: Autostradale,    it: Autostradale,    en: Motorway}
+          - {value: Strada Statale,  it: Strada statale,  en: State road}
+          - {value: Altro,           it: Altro,           en: Other}
+        description:
+          it: Tipo di strada.
+          en: Type of road.
+
+      - name:      station_name
+        label:     {it: Nome impianto, en: Station name}
+        dtype:     string
+        sql_type:  TEXT
+        role:      text
+        nullable:  true
+        source:    "Nome Impianto"
+        description:
+          it: Nome dato dal gestore all'impianto.
+          en: Name given to the station by its operator.
+
+      - name:      address
+        label:     {it: Indirizzo, en: Address}
+        dtype:     string
+        sql_type:  TEXT
+        role:      text
+        nullable:  true
+        source:    "Indirizzo"
+        description:
+          it: Indirizzo, numero civico e CAP, come pubblicati.
+          en: Street address, number and postal code, as published.
+
+      - name:      municipality
+        label:     {it: Comune, en: Municipality}
+        dtype:     string
+        sql_type:  TEXT
+        role:      categorical
+        nullable:  true
+        source:    "Comune"
+        description:
+          it: Comune, testo libero in maiuscolo (non ancora collegato ai codici ISTAT).
+          en: Municipality, free upper-case text (not yet linked to ISTAT codes).
+
+      - name:      province
+        label:     {it: Provincia, en: Province}
+        dtype:     string
+        sql_type:  TEXT
+        role:      categorical
+        nullable:  true
+        source:    "Provincia"
+        pattern:   "^[A-Z]{2}$"
+        description:
+          it: Sigla di 2 lettere della provincia.
+          en: Two-letter province code.
+
+      - name:         latitude
+        label:        {it: Latitudine, en: Latitude}
+        dtype:        float64
+        sql_type:     REAL
+        role:         geo_latitude
+        nullable:     true
+        unit:         decimal_degrees
+        reliability:  unverified
+        source:       "Latitudine"
+        description:
+          it: Gradi decimali, come pubblicati. Vuota se mancante o non numerica.
+          en: Decimal degrees, as published. Empty if missing or not numeric.
+
+      - name:         longitude
+        label:        {it: Longitudine, en: Longitude}
+        dtype:        float64
+        sql_type:     REAL
+        role:         geo_longitude
+        nullable:     true
+        unit:         decimal_degrees
+        reliability:  unverified
+        source:       "Longitudine"
+        description:
+          it: Gradi decimali, come pubblicati. Vuota se mancante o non numerica.
+          en: Decimal degrees, as published. Empty if missing or not numeric.
+
+      - name:      source_registry
+        label:     {it: Fonte anagrafica, en: Registry source}
+        dtype:     string
+        sql_type:  TEXT
+        role:      provenance
+        nullable:  false
+        pattern:   "^(archive:\\d{4}_[1-4]|correction:.+|live:.+)$"
+        description:
+          it: File di anagrafica in cui la versione è comparsa per la prima volta.
+          en: Registry file in which the version first appeared.
+
+  ###################################################################### station_performance
+
+  - name: station_performance
+    description:
+      it: >-
+        Valutazione trimestrale dell'impianto (src/station_flags.py, docs/station_flags.md).
+        Una riga per impianto con prezzi nel trimestre dell'esecuzione.
+      en: >-
+        Quarterly rating of the station (src/station_flags.py, docs/station_flags.md).
+        One row per station with prices in the run's quarter.
+    grain:
+      it: esecuzione × impianto
+      en: run × station
+    keys:
+      primary: [performance_run_id, station_id]
+      foreign:
+        - {columns: [performance_run_id], references: {table: performance_run, column: performance_run_id}}
+        - {columns: [station_id],         references: {table: station,         column: station_id}}
+    columns:
+
+      - name:      performance_run_id
+        label:     {it: Esecuzione, en: Run}
+        dtype:     int64
+        sql_type:  INTEGER
+        role:      foreign_key
+        nullable:  false
+        description:
+          it: Esecuzione (trimestre, ambito, soglie) che ha prodotto la riga.
+          en: Run (quarter, scope, thresholds) that produced the row.
+
+      - name:      station_id
+        label:     {it: ID impianto, en: Station ID}
+        dtype:     int64
+        sql_type:  INTEGER
+        role:      foreign_key
+        nullable:  false
+        source:    "idimpianto"
+        description:
+          it: Impianto valutato.
+          en: Station rated.
+
+      - name:      flag
+        label:     {it: Flag impianto, en: Station flag}
+        dtype:     category
+        sql_type:  TEXT
+        role:      quality
+        nullable:  false
+        source:    "flag"
+        allowed_values:
+          - {value: fine,          it: Affidabile,           en: neither problem reaches the threshold}
+          - {value: not updated,   it: Non aggiornato,       en: not-updated share at least performance_run.regular}
+          - {value: implausible,   it: Non plausibile,       en: implausible share at least performance_run.regular}
+          - {value: both,          it: Entrambi,             en: both shares at least performance_run.regular}
+          - {value: too few days,  it: Troppo pochi giorni,  en: prices on fewer than performance_run.min_days days; not classified}
+        description:
+          it: >-
+            Valutazione dell'impianto nel trimestre. Il valore "absent" della tabella piatta
+            corrisponde qui all'assenza della riga.
+          en: >-
+            Rating of the station over the quarter. The flat table's "absent" value
+            corresponds here to the row being missing.
+
+      - name:      untrustworthy
+        label:     {it: Impianto inaffidabile, en: Untrustworthy}
+        dtype:     int8
+        sql_type:  INTEGER
+        role:      binary
+        nullable:  false
+        source:    "untrustworthy"
+        allowed_values:
+          - {value: 1, en: "flag is not updated, implausible or both"}
+          - {value: 0, en: "flag is fine or too few days"}
+        description:
+          it: 1 se il flag indica un problema ricorrente.
+          en: 1 if flag reports a recurring problem.
+
+      - name:      held_by_band
+        label:     {it: Mantenuto dalla banda, en: Held by band}
+        dtype:     int8
+        sql_type:  INTEGER
+        role:      binary
+        nullable:  false
+        source:    "held_by_band"
+        description:
+          it: >-
+            1 se l'impianto è segnalato solo perché lo era nel trimestre prima e la quota
+            del problema non è scesa sotto performance_run.clear_below.
+          en: >-
+            1 if the station is flagged only because it was flagged the quarter before and
+            the problem's share has not fallen below performance_run.clear_below.
+
+      - name:         days
+        label:        {it: Giorni con prezzi, en: Days with prices}
+        dtype:        int64
+        sql_type:     INTEGER
+        role:         quality
+        nullable:     false
+        valid_range:  [1, 92]
+        source:       "days"
+        description:
+          it: Giorni del trimestre in cui l'impianto ha pubblicato prezzi.
+          en: Days of the quarter on which the station published prices.
+
+      - name:                not_updated_share
+        label:               {it: Quota non aggiornato, en: Not-updated share}
+        dtype:               decimal
+        sql_type:            "NUMERIC(4,3)"
+        role:                quality
+        nullable:            false
+        precision_decimals:  3
+        valid_range:         [0, 1]
+        source:              "not_updated_share"
+        description:
+          it: Quota dei giorni con almeno un prezzo comunicato più di stale_days giorni prima delle 08:00.
+          en: Share of days with at least one price reported more than stale_days days before 08:00.
+
+      - name:                implausible_share
+        label:               {it: Quota non plausibile, en: Implausible share}
+        dtype:               decimal
+        sql_type:            "NUMERIC(4,3)"
+        role:                quality
+        nullable:            false
+        precision_decimals:  3
+        valid_range:         [0, 1]
+        source:              "implausible_share"
+        description:
+          it: >-
+            Quota dei giorni con almeno un prezzo fuori dall'intervallo plausibile o lontano
+            dalla mediana dei pari più di far_from_peers.
+          en: >-
+            Share of days with at least one price outside the plausible range or further
+            than far_from_peers from its peers' median.
+
+      - name:      median_age_days
+        label:     {it: Età mediana del prezzo, en: Median price age}
+        dtype:     float64
+        sql_type:  REAL
+        role:      quality
+        nullable:  true
+        unit:      days
+        source:    "median_age_days"
+        description:
+          it: Mediana, sui giorni del trimestre, dei giorni trascorsi da dtComu alle 08:00.
+          en: Median over the quarter's days of the days elapsed from dtComu to 08:00.
+
+  ###################################################################### station_day
+
+  - name: station_day
+    description:
+      it: >-
+        Un impianto in un giorno di estrazione: quale versione dei dettagli era in vigore e
+        da quale data di anagrafica proviene. Una riga per impianto con almeno un prezzo.
+      en: >-
+        One station on one extraction date: which version of its details was in force and
+        which registry date it came from. One row per station with at least one price.
+    grain:
+      it: giorno × impianto
+      en: day × station
+    keys:
+      primary: [extraction_date, station_id]
+      foreign:
+        - {columns: [extraction_date], references: {table: daily_detail, column: extraction_date}}
+        - {columns: [station_id],      references: {table: station,      column: station_id}}
+        - columns:     [station_version_id]
+          references:  {table: station_version, column: station_version_id}
+          optional:    true
+          it: Vuoto se l'impianto non è in anagrafica (flag derivato station_missing).
+          en: Empty if the station is not in the registry (derived flag station_missing).
+    constraints:
+      - it: station_version_id, se presente, appartiene allo stesso station_id.
+        en: station_version_id, when present, belongs to the same station_id.
+      - it: station_version_id e registry_date sono entrambi vuoti o entrambi presenti.
+        en: station_version_id and registry_date are both empty or both present.
+      - it: La versione è valida in registry_date (valid_from <= registry_date < valid_to).
+        en: The version is valid on registry_date (valid_from <= registry_date < valid_to).
+    indexes:
+      - [station_id, extraction_date]
+    columns:
+
+      - name:      extraction_date
+        label:     {it: Data di estrazione, en: Extraction date}
+        dtype:     date
+        sql_type:  DATE
+        format:    "%Y-%m-%d"
+        role:      foreign_key
+        nullable:  false
+        description:
+          it: Estrazione.
+          en: Extraction.
+
+      - name:      station_id
+        label:     {it: ID impianto, en: Station ID}
+        dtype:     int64
+        sql_type:  INTEGER
+        role:      foreign_key
+        nullable:  false
+        source:    "idImpianto"
+        description:
+          it: Impianto.
+          en: Station.
+
+      - name:      station_version_id
+        label:     {it: ID versione impianto, en: Station version ID}
+        dtype:     int64
+        sql_type:  INTEGER
+        role:      foreign_key
+        nullable:  true
+        description:
+          it: Versione dei dettagli dell'impianto in vigore quel giorno.
+          en: Version of the station details in force that day.
+
+      - name:      registry_date
+        label:     {it: Data anagrafica, en: Registry date}
+        dtype:     date
+        sql_type:  DATE
+        format:    "%Y-%m-%d"
+        role:      provenance
+        nullable:  true
+        description:
+          it: >-
+            Data del file di anagrafica da cui provengono i dettagli, di norma extraction_date.
+            Diversa = flag derivato registry_from_other_day. Vuota = station_missing.
+          en: >-
+            Date of the registry file the details come from, normally extraction_date.
+            Different = derived flag registry_from_other_day. Empty = station_missing.
+
+  ###################################################################### station_day_qc_flag
+
+  - name: station_day_qc_flag
+    description:
+      it: Flag di qualità memorizzati a livello di impianto-giorno.
+      en: Stored quality flags at station-day level.
+    grain:
+      it: giorno × impianto × flag
+      en: day × station × flag
+    keys:
+      primary: [extraction_date, station_id, qc_flag]
+      foreign:
+        - {columns: [extraction_date, station_id], references: {table: station_day, columns: [extraction_date, station_id]}}
+        - {columns: [qc_flag],                     references: {table: qc_flag,     column: qc_flag}}
+    constraints:
+      - it: qc_flag ha level = station_day e storage = stored.
+        en: qc_flag has level = station_day and storage = stored.
+    columns:
+
+      - name:      extraction_date
+        label:     {it: Data di estrazione, en: Extraction date}
+        dtype:     date
+        sql_type:  DATE
+        format:    "%Y-%m-%d"
+        role:      foreign_key
+        nullable:  false
+        description:
+          it: Estrazione.
+          en: Extraction.
+
+      - name:      station_id
+        label:     {it: ID impianto, en: Station ID}
+        dtype:     int64
+        sql_type:  INTEGER
+        role:      foreign_key
+        nullable:  false
+        description:
+          it: Impianto.
+          en: Station.
+
+      - name:      qc_flag
+        label:     {it: Flag, en: Flag}
+        dtype:     string
+        sql_type:  TEXT
+        role:      foreign_key
+        nullable:  false
+        allowed_values:
+          - {value: station_row_repaired}
+          - {value: coords_invalid}
+        description:
+          it: Flag memorizzato.
+          en: Stored flag.
+
+  ###################################################################### fuel_price
+
+  - name: fuel_price
+    description:
+      it: >-
+        Prezzi dei carburanti in vigore alle 08:00 del giorno di estrazione. I dettagli
+        dell'impianto si ottengono da station_day.
+      en: >-
+        Fuel prices in force at 08:00 on the extraction date. Station details are reached
+        through station_day.
+    grain:
+      it: giorno × impianto × carburante × self/servito
+      en: day × station × fuel × self/attended
+    keys:
+      primary: [extraction_date, station_id, fuel_name, self_service]
+      foreign:
+        - {columns: [extraction_date, station_id], references: {table: station_day, columns: [extraction_date, station_id]}}
+        - {columns: [fuel_name],                   references: {table: fuel_name,   column: fuel_name}}
+    indexes:
+      - [fuel_name, extraction_date]
+    columns:
+
+      - name:      extraction_date
+        label:     {it: Data di estrazione, en: Extraction date}
+        dtype:     date
+        sql_type:  DATE
+        format:    "%Y-%m-%d"
+        role:      foreign_key
+        nullable:  false
+        description:
+          it: Estrazione a cui appartiene il prezzo.
+          en: Extraction the price belongs to.
+
+      - name:      station_id
+        label:     {it: ID impianto, en: Station ID}
+        dtype:     int64
+        sql_type:  INTEGER
+        role:      foreign_key
+        nullable:  false
+        source:    "idImpianto"
+        description:
+          it: Impianto che pubblica il prezzo.
+          en: Station publishing the price.
+
+      - name:      fuel_name
+        label:     {it: Nome carburante, en: Fuel name}
+        dtype:     string
+        sql_type:  TEXT
+        role:      foreign_key
+        nullable:  false
+        source:    "descCarburante"
+        description:
+          it: Nome del carburante come pubblicato; la standardizzazione è in fuel_name.
+          en: Fuel name as published; its standardization is in fuel_name.
+
+      - name:      self_service
+        label:     {it: Self-service, en: Self-service}
+        dtype:     int8
+        sql_type:  INTEGER
+        role:      binary
+        nullable:  false
+        source:    "isSelf"
+        allowed_values:
+          - {value: 1, it: Self-service, en: Self-service}
+          - {value: 0, it: Servito,      en: Attended service}
+        description:
+          it: Modalità di servizio del prezzo.
+          en: Service mode of the price.
+
+      - name:                price
+        label:               {it: Prezzo, en: Price}
+        dtype:               decimal
+        sql_type:            "NUMERIC(6,3)"
+        role:                target_numeric
+        nullable:            false
+        precision_decimals:  3
+        currency:            EUR
+        unit:                "fuel_standard.unit (EUR/l, or EUR/kg for CNG and LNG)"
+        source:              "prezzo"
+        description:
+          it: >-
+            Prezzo in vigore alle 08:00, 3 decimali. Segnaposto e valori fuori 0.40-5.00 sono
+            mantenuti e segnalati.
+          en: >-
+            Price in force at 08:00, 3 decimals. Placeholders and values outside 0.40-5.00
+            are kept and flagged.
+
+      - name:      price_reported_at
+        label:     {it: Data comunicazione, en: Price reported at}
+        dtype:     datetime
+        sql_type:  TIMESTAMP
+        format:    "%Y-%m-%dT%H:%M:%S"
+        timezone:  Europe/Rome (local time, no offset)
+        role:      timestamp
+        nullable:  true
+        source:    "dtComu"
+        description:
+          it: >-
+            Quando il gestore ha comunicato il prezzo. Senza ora nel file originale: 00:00:00
+            (flag dtcomu_date_only). Vuoto se non leggibile (flag derivato dtcomu_invalid).
+          en: >-
+            When the operator reported the price. No time in the raw file: 00:00:00
+            (flag dtcomu_date_only). Empty if unreadable (derived flag dtcomu_invalid).
+
+  ###################################################################### fuel_price_qc_flag
+
+  - name: fuel_price_qc_flag
+    description:
+      it: Flag di qualità memorizzati a livello di prezzo.
+      en: Stored quality flags at price level.
+    grain:
+      it: prezzo × flag
+      en: price × flag
+    keys:
+      primary: [extraction_date, station_id, fuel_name, self_service, qc_flag]
+      foreign:
+        - {columns: [extraction_date, station_id, fuel_name, self_service], references: {table: fuel_price, columns: [extraction_date, station_id, fuel_name, self_service]}}
+        - {columns: [qc_flag], references: {table: qc_flag, column: qc_flag}}
+    constraints:
+      - it: qc_flag ha level = price e storage = stored.
+        en: qc_flag has level = price and storage = stored.
+    columns:
+
+      - name:      extraction_date
+        label:     {it: Data di estrazione, en: Extraction date}
+        dtype:     date
+        sql_type:  DATE
+        format:    "%Y-%m-%d"
+        role:      foreign_key
+        nullable:  false
+        description:
+          it: Chiave del prezzo.
+          en: Price key.
+
+      - name:      station_id
+        label:     {it: ID impianto, en: Station ID}
+        dtype:     int64
+        sql_type:  INTEGER
+        role:      foreign_key
+        nullable:  false
+        description:
+          it: Chiave del prezzo.
+          en: Price key.
+
+      - name:      fuel_name
+        label:     {it: Nome carburante, en: Fuel name}
+        dtype:     string
+        sql_type:  TEXT
+        role:      foreign_key
+        nullable:  false
+        description:
+          it: Chiave del prezzo.
+          en: Price key.
+
+      - name:      self_service
+        label:     {it: Self-service, en: Self-service}
+        dtype:     int8
+        sql_type:  INTEGER
+        role:      foreign_key
+        nullable:  false
+        description:
+          it: Chiave del prezzo.
+          en: Price key.
+
+      - name:      qc_flag
+        label:     {it: Flag, en: Flag}
+        dtype:     string
+        sql_type:  TEXT
+        role:      foreign_key
+        nullable:  false
+        allowed_values:
+          - {value: price_placeholder}
+          - {value: price_row_repaired}
+          - {value: dtcomu_date_only}
+        description:
+          it: Flag memorizzato.
+          en: Stored flag.
+
+
+######################################################################## <views>
+
+views:
+
+  - name: current_station_version
+    it: La versione corrente di ogni impianto.
+    en: The current version of each station.
+    definition: "station_version WHERE valid_to IS NULL"
+
+  - name: price_qc_flag_all
+    it: >-
+      Tutti i flag di ogni prezzo: quelli memorizzati (fuel_price_qc_flag e
+      station_day_qc_flag del suo impianto-giorno) più quelli derivati da qc_flag.rule.
+    en: >-
+      Every flag of every price: the stored ones (fuel_price_qc_flag and the
+      station_day_qc_flag of its station-day) plus those derived from qc_flag.rule.
+    grain:
+      it: prezzo × flag
+      en: price × flag
+    columns: [extraction_date, station_id, fuel_name, self_service, qc_flag]
+
+  - name: fuel_price_flat
+    it: >-
+      Ricostruisce fuel_prices_flagged-YYYYMMDD.tsv: fuel_price unito a station_day,
+      station_version, fuel_name, fuel_standard, daily_detail, performance_run,
+      station_performance e price_qc_flag_all (aggregati con virgola).
+    en: >-
+      Rebuilds fuel_prices_flagged-YYYYMMDD.tsv: fuel_price joined with station_day,
+      station_version, fuel_name, fuel_standard, daily_detail, performance_run,
+      station_performance and price_qc_flag_all (comma-aggregated).
+    grain:
+      it: giorno × impianto × carburante × self/servito
+      en: day × station × fuel × self/attended
+
+
+######################################################################## <flat-table-mapping>
+
+flat_table_mapping:
+
+  it: Da dove proviene ogni colonna di fuel_prices_flagged-YYYYMMDD.tsv (vista fuel_price_flat).
+  en: Where each column of fuel_prices_flagged-YYYYMMDD.tsv lives (view fuel_price_flat).
+  columns:
+    extraction_date:             fuel_price.extraction_date
+    station_id:                  fuel_price.station_id
+    fuel_name:                   fuel_price.fuel_name
+    fuel_class:                  fuel_standard.fuel_class
+    fuel_standard_name:          fuel_name.fuel_standard_name
+    price:                       fuel_price.price
+    self_service:                fuel_price.self_service
+    price_reported_at:           fuel_price.price_reported_at
+    operator:                    station_version.operator
+    brand:                       station_version.brand
+    station_type:                station_version.station_type
+    station_name:                station_version.station_name
+    address:                     station_version.address
+    municipality:                station_version.municipality
+    province:                    station_version.province
+    latitude:                    station_version.latitude
+    longitude:                   station_version.longitude
+    registry_date:               station_day.registry_date
+    source_prices:               daily_detail.source_prices
+    source_registry:             "daily_detail.source_registry (empty if station_missing; the day's file even for registry_from_other_day)"
+    qc_flags:                    "price_qc_flag_all.qc_flag, comma-aggregated"
+    station_flag:                "station_performance.flag (no row = absent)"
+    station_untrustworthy:       "station_performance.untrustworthy (no row = 0)"
+    station_flag_held_by_band:   "station_performance.held_by_band (no row = 0)"
+    station_not_updated_share:   station_performance.not_updated_share
+    station_implausible_share:   station_performance.implausible_share
+    station_flag_days:           station_performance.days
+    station_flags_quarter:       performance_run.quarter

@@ -86,3 +86,36 @@ def test_flags_for_day_without_any_flags(tmp_path: Path, monkeypatch: pytest.Mon
                         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no files")))
     with pytest.raises(RuntimeError, match="no station flags"):
         dp.flags_for_day(dt.date(2027, 1, 5), FVG, tmp_path, tmp_path)
+
+
+def test_run_day_loads_relational_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Step 2: the day lands in the relational database with the same flags as the TSV."""
+    import sqlite3
+
+    sample = pd.read_csv(ROOT / "docs" / "db_sample.tsv", sep="\t", dtype=str,
+                         keep_default_na=False, quoting=3)
+    day = sample[sample["extraction_date"] == "2015-03-25"]
+
+    def fake_build_day(cfg, day_, output):
+        day.to_csv(output, sep="\t", index=False, quoting=3, lineterminator="\n")
+        return len(day)
+
+    station = int(day["station_id"].iat[0])
+    monkeypatch.setattr(dp, "build_day", fake_build_day)
+    monkeypatch.setattr(dp, "flags_for_day",
+                        lambda *a, **k: ("2014Q4", _flags("2014Q4", {station: "both"})))
+    db = tmp_path / "db.sqlite"
+    dest = dp.run_day(dt.date(2015, 3, 25), FVG, tmp_path, tmp_path, db=db)
+    flagged = pd.read_csv(dest, sep="\t", dtype=str, keep_default_na=False, quoting=3)
+
+    conn = sqlite3.connect(db)
+    rows = conn.execute("SELECT count(*) FROM fuel_price").fetchone()[0]
+    flags = dict(conn.execute("SELECT station_flag, count(*) FROM fuel_price_flat GROUP BY 1").fetchall())
+    run = conn.execute("SELECT quarter, source FROM performance_run").fetchall()
+    conn.close()
+    assert rows == len(day) == len(flagged)
+    assert flags == flagged["station_flag"].value_counts().to_dict()
+    assert run == [("2014Q4", "file:station_flags-2014Q4-GO_PN_TS_UD.csv")]
+
+    dp.run_day(dt.date(2015, 3, 25), FVG, tmp_path, tmp_path, db=tmp_path / "no.sqlite", load_db=False)
+    assert not (tmp_path / "no.sqlite").exists()

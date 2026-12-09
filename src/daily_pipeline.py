@@ -11,20 +11,27 @@ Joins the two branches of the pipeline, which run at different rates:
   sanification, registry and fuel-name joins), written to
   data/fuel_prices_days/ as before.
 
+Step 2 loads the day into the relational database
+(src/daily_relational_db.py, docs/relational_db.md):
+data/fuel_prices_relational[-<scope>].sqlite, created if missing. The day is
+linked to the station performance of the same quarter as its flags, added to
+the database the first time it is used. --no-db skips this step.
+
 The flags of a day are those of the quarter before the day's quarter: the
 latest finished one, whose archive MIMIT publishes some weeks after it ends.
 Until then, the latest flags file already on disk is used, and
 `station_flags_quarter` says which quarter the flags come from.
 
-Output: data/fuel_prices_flagged/fuel_prices_flagged-YYYYMMDD[-<scope>].tsv,
+Outputs: data/fuel_prices_flagged/fuel_prices_flagged-YYYYMMDD[-<scope>].tsv,
 the columns of docs/db_sample.tsv followed by STATION_FLAG_COLUMNS (described
-in docs/daily_pipeline.md).
+in docs/daily_pipeline.md), and the day in the relational database.
 
 Usage:
     python src/daily_pipeline.py                        # latest published day, FVG
     python src/daily_pipeline.py --date 2026-11-15
     python src/daily_pipeline.py --provinces TS UD
     python src/daily_pipeline.py --refresh-flags        # recompute the quarter's flags
+    python src/daily_pipeline.py --no-db                # flagged TSV only
 """
 
 from __future__ import annotations
@@ -33,6 +40,7 @@ import argparse
 import datetime as dt
 import logging
 import re
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -210,8 +218,14 @@ def run_day(
     data_dir: Path = DATA_DIR,
     flags_dir: Path = FLAGS_DIR,
     refresh_flags: bool = False,
+    db: Path | None = None,
+    load_db: bool = True,
 ) -> Path:
-    """Build the day's price table, attach the station flags and return the output path."""
+    """Build the day's price table, attach the station flags and return the output path.
+
+    With `load_db`, the day is also loaded into the relational database `db`
+    (default: data/fuel_prices_relational[-<scope>].sqlite).
+    """
     cfg = Config(provinces, data_dir)
     suffix = "" if provinces == frozenset(FVG_PROVINCES) else f"-{cfg.scope}"
     label, flags = flags_for_day(day, provinces, data_dir, flags_dir, refresh_flags)
@@ -220,7 +234,8 @@ def run_day(
     day_table.parent.mkdir(parents=True, exist_ok=True)
     build_day(cfg, day, day_table)
 
-    out = add_station_flags(_read_table(day_table), flags, label)
+    prices = _read_table(day_table)
+    out = add_station_flags(prices, flags, label)
     dest = data_dir / OUT_SUBDIR / f"fuel_prices_flagged-{day:%Y%m%d}{suffix}.tsv"
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + ".part")
@@ -230,6 +245,15 @@ def run_day(
     counts = out.drop_duplicates("station_id")["station_flag"].value_counts()
     log.info("%s: %d rows, %d stations (flags of %s: %s)", dest, len(out), out["station_id"].nunique(),
              label, ", ".join(f"{k} {v}" for k, v in counts.items()))
+
+    if load_db and prices.empty:
+        log.warning("%s: no prices, relational database not updated", day)
+    elif load_db:
+        # imported here: the relational modules import this one
+        from build_relational_db import db_path
+        from daily_relational_db import load_flagged_day
+        load_flagged_day(prices, label, flags, provinces, db or db_path(data_dir, provinces),
+                         flags_dir, refresh_flags)
     return dest
 
 
@@ -248,6 +272,11 @@ def main() -> None:
                         help="station flags folder (default: <data-dir>/flags)")
     parser.add_argument("--refresh-flags", action="store_true",
                         help="recompute the flags of the day's previous quarter even if saved")
+    parser.add_argument("--db", type=Path, default=None,
+                        help="relational database (default: "
+                             "<data-dir>/fuel_prices_relational[-<scope>].sqlite)")
+    parser.add_argument("--no-db", action="store_true",
+                        help="do not load the day into the relational database")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                         stream=sys.stderr)
@@ -256,8 +285,8 @@ def main() -> None:
     try:
         day = args.date or latest_day()
         run_day(day, provinces, args.data_dir, args.flags_dir or args.data_dir / "flags",
-                args.refresh_flags)
-    except (RuntimeError, OSError, ValueError, requests.RequestException) as e:
+                args.refresh_flags, args.db, not args.no_db)
+    except (RuntimeError, OSError, ValueError, sqlite3.Error, requests.RequestException) as e:
         raise SystemExit(f"Error: {e}") from None
 
 

@@ -8,6 +8,7 @@ pipeline that updates prices daily and station flags quarterly.
 python src/daily_pipeline.py                        # latest published day, FVG
 python src/daily_pipeline.py --date 2026-11-15
 python src/daily_pipeline.py --refresh-flags        # recompute the quarter's flags
+python src/daily_pipeline.py --no-db                # skip the relational database
 ```
 
 Run it once a day, after MIMIT publishes the files (around 08:45 Rome time).
@@ -21,6 +22,7 @@ quarter can only be rebuilt once the quarter is archived.
 | daily | QC, sanification, registry and fuel-name joins of the day's two raw files | `build_fuel_day.build_day` ([report](data_sanification_report.md)) | `data/fuel_prices_days/fuel_prices-YYYYMMDD.tsv` (+ `.qc.tsv`, `.rejected.tsv`) |
 | quarterly | station flags of the last finished quarter | `station_flags.flag_quarter` ([flags](station_flags.md)) | `data/flags/station_flags-YYYYQN-GO_PN_TS_UD.csv` |
 | daily | the day's prices joined with the flags | `daily_pipeline.add_station_flags` | `data/fuel_prices_flagged/fuel_prices_flagged-YYYYMMDD.tsv` |
+| daily | step 2: the day loaded into the relational database | `daily_relational_db.load_flagged_day` ([database](relational_db.md)) | `data/fuel_prices_relational.sqlite` |
 
 The quarterly step has no schedule of its own. The first daily run that needs
 a quarter's flags computes and saves them. Later runs read the saved file.
@@ -41,6 +43,16 @@ quarter, not on that day.
   archived. `station_flags_quarter` shows which quarter was used.
 - With `--provinces` or `--national`, flags are computed for that scope. They
   need the quarter's raw files for that scope, so national flags are slow.
+
+## Step 2: relational database
+
+After the flagged TSV, the day is loaded into the relational database
+(created if missing; `--db` to choose the file, `--no-db` to skip). It is
+linked to the station performance of the same quarter as
+`station_flags_quarter`. That quarter is added to the database the first time
+a day uses it. If the database already has it (e.g. from the full build), the
+stored run is kept, so earlier days stay linked to the same ratings. A day
+already loaded is replaced.
 
 ## Columns
 
@@ -68,5 +80,5 @@ not updated 5, absent 9.
 ## Tests
 
 `tests/test_daily_pipeline.py` runs offline. It checks the join, the flags
-file round trip, the choice of quarter and the fallback when the archive is
-not published.
+file round trip, the choice of quarter, the fallback when the archive is not
+published, and that step 2 loads the day with the same flags as the TSV.

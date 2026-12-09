@@ -28,3 +28,6 @@ MDMC project for curating fuel price data in Italy
 - 2026-12-03 merge station_analysis + data_sanification
 - 2026-12-03 daily_pipeline.py: day prices + Q flags
 - 2026-12-03 docs/fuel_prices_flagged_metadata: schema
+- 2026-12-04 docs/fuel_prices_relational_metadata: 12 tables, normalized
+- 2026-12-04 build/daily_relational_db.py: sqlite
+- 2026-12-04 daily_pipeline step 2: relational db
