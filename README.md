@@ -17,5 +17,14 @@ MDMC project for curating fuel price data in Italy
 - 2026-12-02 metadata yaml 1.2 + md: observed
 - 2026-12-02 curate: same opts as ingest (--fvg)
 - 2026-12-02 raw files named by extraction date
+- [ssenci97] download metadata, bilingual translation, machine and human readable formats. Original kept (see folder: `docs`)
+- [ssenci97] Data was downloaded. Claude opus 5.5 was used to redact bilingual documents in both machine readable (.json) and human readable (.md)
 - 2026-12-02 docs/fuel_name_map.csv: EN 16942
 - 2026-12-02 visualization_standardized.ipynb
+- 2026-12-03 ingest --quarter: 1 pass/archive
+- 2026-12-03 station_anomalies.ipynb: Q3 FVG
+- 2026-12-03 station_flags.py: flags, Q2->Q3
+- 2026-12-03 flags: no motorway peers; band 30%
+- 2026-12-03 merge station_analysis + data_sanification
+- 2026-12-03 daily_pipeline.py: day prices + Q flags
+- 2026-12-03 docs/fuel_prices_flagged_metadata: schema
