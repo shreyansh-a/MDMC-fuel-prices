@@ -74,6 +74,7 @@ def test_healthy() -> None:
 
 def test_settings_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Environment variables give the defaults; the command line overrides them."""
+    monkeypatch.delenv("FUEL_PRICES_SCHEMA", raising=False)
     monkeypatch.setenv("FUEL_PRICES_PROVINCES", "ALL")
     monkeypatch.setenv("FUEL_PRICES_HISTORY_FROM", "2026-04-01")
     monkeypatch.setenv("FUEL_PRICES_DAILY_AT", "08:50")

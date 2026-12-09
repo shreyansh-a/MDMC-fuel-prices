@@ -1,0 +1,73 @@
+"""Settings of the fuel prices API, from FUEL_PRICES_* environment variables.
+
+The API only reads the relational database (docs/relational_db.md): it has no
+Django apps that need tables of their own (no admin, auth or sessions) and runs
+every query in a read-only transaction. Variables:
+
+  FUEL_PRICES_API_DATABASE_URL   connection string, URI or key=value (default: FUEL_PRICES_DATABASE_URL,
+                                 else postgresql:///fuel_prices); a missing password is read from PGPASSWORD
+  FUEL_PRICES_SCHEMA             schema to read (default fuel_prices_relational)
+  FUEL_PRICES_API_SECRET_KEY     Django secret key (default: a random one per process; nothing is signed)
+  FUEL_PRICES_API_ALLOWED_HOSTS  host names, space separated (default: localhost 127.0.0.1)
+  FUEL_PRICES_API_DEBUG          1 for Django's debug pages (never in production)
+"""
+
+import os
+import secrets
+from pathlib import Path
+
+from psycopg.conninfo import conninfo_to_dict
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def _env(name: str, default: str = "") -> str:
+    return os.environ.get(f"FUEL_PRICES_{name}") or default
+
+
+SECRET_KEY = _env("API_SECRET_KEY") or secrets.token_urlsafe(50)
+DEBUG = _env("API_DEBUG") == "1"
+ALLOWED_HOSTS = _env("API_ALLOWED_HOSTS", "localhost 127.0.0.1").split()
+
+INSTALLED_APPS = ["prices"]
+MIDDLEWARE = [
+    "django.middleware.security.SecurityMiddleware",
+    "django.middleware.common.CommonMiddleware",
+    "django.middleware.clickjacking.XFrameOptionsMiddleware",
+]
+# GET-only API without forms, cookies or sessions: no CSRF middleware to need.
+# HTTPS (security.W004, W008) is the job of the reverse proxy in front (docs/server.md).
+SILENCED_SYSTEM_CHECKS = ["security.W003"]
+ROOT_URLCONF = "fuelapi.urls"
+WSGI_APPLICATION = "fuelapi.wsgi.application"
+TEMPLATES: list = []
+
+SCHEMA = _env("SCHEMA", "fuel_prices_relational")
+_db = conninfo_to_dict(_env("API_DATABASE_URL") or _env("DATABASE_URL") or "postgresql:///fuel_prices")
+DATABASES = {
+    "default": {
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": _db.get("dbname", "fuel_prices"),
+        "USER": _db.get("user", ""),
+        "PASSWORD": _db.get("password", ""),
+        "HOST": _db.get("host", ""),
+        "PORT": _db.get("port", ""),
+        "CONN_MAX_AGE": 60,
+        "CONN_HEALTH_CHECKS": True,
+        "OPTIONS": {"options": f"-c search_path={SCHEMA} -c default_transaction_read_only=on"},
+    }
+}
+
+USE_TZ = True
+TIME_ZONE = "Europe/Rome"
+LANGUAGE_CODE = "en"
+DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+APPEND_SLASH = False
+
+SECURE_CONTENT_TYPE_NOSNIFF = True
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "handlers": {"console": {"class": "logging.StreamHandler"}},
+    "root": {"handlers": ["console"], "level": "INFO"},
+}

@@ -1,13 +1,12 @@
 # Server: PostgreSQL and the update worker
 
-[`deploy/compose.yaml`](../deploy/compose.yaml) runs two containers:
+[`deploy/compose.yaml`](../deploy/compose.yaml) runs three containers:
 
 | Service | What it does |
 |---|---|
 | `db` | PostgreSQL 17 with PostGIS. The data lives in the `pgdata` volume. |
 | `worker` | [`src/server_worker.py`](../src/server_worker.py): loads the history on first start, then updates the database every day. The raw files, reports and status are in the `fuel_data` volume (`/app/data`). |
-
-The API and the map (Django) will be a third service reading the same database.
+| `api` | The [API](api.md) (Django with gunicorn) at `http://127.0.0.1:8000/api/`, reading the database as the read-only user `fuel_reader`. |
 
 ## What the worker does
 
@@ -42,7 +41,7 @@ interrupted load is redone by the next update.
 ## Start it
 
 ```
-cp deploy/.env.example deploy/.env      # set POSTGRES_PASSWORD (deploy/.env is gitignored)
+cp deploy/.env.example deploy/.env      # set the two passwords (deploy/.env is gitignored)
 docker compose -f deploy/compose.yaml up -d --build
 docker compose -f deploy/compose.yaml logs -f worker
 ```
@@ -51,13 +50,17 @@ Settings, in `deploy/.env`:
 
 | Variable | Default | |
 |---|---|---|
-| `POSTGRES_PASSWORD` | (required) | password of the database user `fuel` |
+| `POSTGRES_PASSWORD` | (required) | password of the database user `fuel` (the worker) |
+| `FUEL_PRICES_READER_PASSWORD` | (required) | password of the read-only user `fuel_reader` (the API) |
 | `FUEL_PRICES_HISTORY_FROM` | `2015-01-01` | first day loaded on first start |
 | `FUEL_PRICES_PROVINCES` | `GO PN TS UD` | province codes, or `ALL` for Italy |
 | `FUEL_PRICES_DAILY_AT` | `09:00` | daily update, Rome time |
 | `FUEL_PRICES_WAIT_MINUTES` | `90` | how long the daily update waits for yesterday's files |
 | `FUEL_PRICES_RETRY_MINUTES` | `60` | retry interval after a failed update |
 | `FUEL_PRICES_JOBS` | `2` | quarters downloaded and sanified at once on first start |
+| `FUEL_PRICES_API_PORT` | `8000` | API port, on 127.0.0.1 only |
+| `FUEL_PRICES_API_WORKERS` | `3` | gunicorn worker processes |
+| `FUEL_PRICES_API_ALLOWED_HOSTS` | `localhost 127.0.0.1` | host names the API answers to |
 
 ### Test run: the current quarter and the two before it
 
@@ -96,6 +99,23 @@ Useful files in the `fuel_data` volume: `raw/live/manifest.jsonl` (every
 download attempt), `fuel_prices_flagged/` (the flagged day tables),
 `backfill_work/qc/` and `catchup_work/qc/` (sanification reports of the
 archive loads).
+
+### The read-only user of the API
+
+[`deploy/db-init/10-reader-role.sh`](../deploy/db-init/10-reader-role.sh)
+creates `fuel_reader` (SELECT only, read-only transactions) when the `pgdata`
+volume is created. It also grants, by default, every schema and table the
+worker creates later, so a rebuild needs nothing else. For a volume created
+before the script existed, or after changing `FUEL_PRICES_READER_PASSWORD`,
+run it by hand (it is idempotent):
+
+```
+docker compose -f deploy/compose.yaml exec db bash /docker-entrypoint-initdb.d/10-reader-role.sh
+```
+
+The API is published on `127.0.0.1` only. To serve it on the internet, put a
+reverse proxy with HTTPS in front (nginx, Caddy) and add the public host name to
+`FUEL_PRICES_API_ALLOWED_HOSTS`.
 
 ### Reset
 

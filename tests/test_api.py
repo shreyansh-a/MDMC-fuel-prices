@@ -1,0 +1,215 @@
+"""Checks of the Django API (api/, docs/api.md) against docs/db_sample.tsv in PostgreSQL.
+
+The database tests need FUEL_PRICES_TEST_DATABASE_URL (tests/conftest.py): the
+sample is built into its own test_api_<random> schema, dropped afterwards.
+
+Usage:
+    FUEL_PRICES_TEST_DATABASE_URL=postgresql:///fuel_test python -m pytest tests/test_api.py -v
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import os
+import sys
+import uuid
+from collections.abc import Iterator
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "api"))
+
+URL = os.environ.get("FUEL_PRICES_TEST_DATABASE_URL")
+SCHEMA = f"test_api_{uuid.uuid4().hex[:10]}"
+_ENV = {"DJANGO_SETTINGS_MODULE": "fuelapi.settings", "FUEL_PRICES_SCHEMA": SCHEMA,
+        "FUEL_PRICES_API_DATABASE_URL": URL or "postgresql:///unused",
+        "FUEL_PRICES_API_ALLOWED_HOSTS": "testserver"}
+_saved = {k: os.environ.get(k) for k in _ENV}
+os.environ |= _ENV
+
+import django  # noqa: E402
+
+django.setup()  # reads the settings once; the environment is then restored for the other tests
+for _k, _v in _saved.items():
+    if _v is None:
+        os.environ.pop(_k)
+    else:
+        os.environ[_k] = _v
+
+import build_relational_db as brd  # noqa: E402
+from django.db import connection  # noqa: E402
+from django.test import Client  # noqa: E402
+from prices import models, queries  # noqa: E402
+
+FVG = frozenset({"GO", "PN", "TS", "UD"})
+LAST = "2015-03-31"
+BAD, GOOD = None, None  # station ids given a rating by the fixture
+
+
+@pytest.fixture(scope="module")
+def db(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict]:
+    """The sample in SCHEMA, with a 2014Q4 rating (one untrustworthy, one fine station) and
+    one placeholder price."""
+    if not URL:
+        pytest.skip("set FUEL_PRICES_TEST_DATABASE_URL to run the API tests")
+    brd.build([ROOT / "docs" / "db_sample.tsv"], URL, SCHEMA, FVG, flags_dir=tmp_path_factory.mktemp("flags"))
+    conn = brd.connect(URL, SCHEMA)
+    rdb = brd.RelationalDB(conn, "GO_PN_TS_UD")
+    bad, good = (r[0] for r in conn.execute(
+        "SELECT station_id FROM station_day WHERE extraction_date = %s ORDER BY station_id LIMIT 2", (LAST,)))
+    flags = pd.DataFrame({"days": 90, "not_updated_share": [0.7, 0.0], "implausible_share": 0.0,
+                          "median_age_days": 1.0, "flag": ["not updated", "fine"],
+                          "untrustworthy": [True, False], "held_by_band": False},
+                         index=pd.Index([bad, good], name="idimpianto"))
+    run = rdb.add_run("2014Q4", flags, "table")
+    conn.execute("UPDATE daily_detail SET performance_run_id = %s", (run,))
+    fuel = conn.execute("SELECT fuel_name, self_service FROM fuel_price WHERE extraction_date = %s "
+                        "AND station_id = %s LIMIT 1", (LAST, good)).fetchone()
+    conn.execute("UPDATE fuel_price SET price = 9.999 WHERE extraction_date = %s AND station_id = %s "
+                 "AND fuel_name = %s AND self_service = %s", (LAST, good, *fuel))
+    conn.execute("INSERT INTO fuel_price_qc_flag VALUES (%s, %s, %s, %s, 'price_placeholder')",
+                 (LAST, good, *fuel))
+    counts = dict(conn.execute("SELECT extraction_date::text, count(*) FROM fuel_price GROUP BY 1").fetchall())
+    yield {"bad": bad, "good": good, "counts": counts, "conn": conn}
+    connection.close()
+    brd.drop_schema(conn, SCHEMA)
+    conn.close()
+
+
+@pytest.fixture
+def client() -> Client:
+    return Client()
+
+
+def _get(client: Client, url: str, status: int = 200, **params: object) -> dict:
+    response = client.get(url, params)
+    assert response.status_code == status, response.content
+    return response.json()
+
+
+def test_models_match_the_schema_contract() -> None:
+    """Every unmanaged model has the YAML table's columns, in order, with the same nullability."""
+    tables = brd.schema_tables()
+    for model in (models.FuelStandard, models.FuelName, models.QcFlag, models.PerformanceRun,
+                  models.DailyDetail, models.ArchiveLoad, models.Station, models.StationVersion):
+        assert not model._meta.managed
+        columns = tables[model._meta.db_table]["columns"]
+        fields = model._meta.concrete_fields
+        assert [f.column for f in fields] == [c["name"] for c in columns], model.__name__
+        nullable = {c["name"]: c["nullable"] for c in columns}
+        assert all(f.null == nullable[f.column] for f in fields if not f.primary_key), model.__name__
+
+
+def test_price_range_matches_the_pipeline() -> None:
+    import build_fuel_db
+
+    assert queries.PRICE_RANGE == tuple(build_fuel_db.PRICE_RANGE)
+
+
+def test_health_dates_fuels(db: dict, client: Client) -> None:
+    assert _get(client, "/api/health") == {"status": "ok", "latest_day": LAST}
+    dates = _get(client, "/api/dates")
+    assert (dates["count"], dates["first"], dates["last"]) == (7, "2015-03-25", LAST)
+    fuels = _get(client, "/api/fuels")
+    assert {f["code"] for f in fuels["fuels"]} >= {"E5", "B7", "LPG", "CNG"}
+    assert fuels["classes"] == ["diesel", "lpg", "natural_gas", "petrol"]
+
+
+def test_prices_of_a_day(db: dict, client: Client) -> None:
+    """Every price of the latest day, one feature per station; the placeholder is hidden."""
+    data = _get(client, "/api/prices")
+    assert data["type"] == "FeatureCollection" and data["date"] == LAST
+    assert data["stats"]["prices"] == db["counts"][LAST] - 1  # the 9.999
+    assert data["stats"]["stations"] == len(data["features"]) and data["stats"]["without_location"] == 0
+    assert data["rating_quarter"] == "2014Q4"
+    feature = data["features"][0]
+    lon, lat = feature["geometry"]["coordinates"]
+    assert 12 < lon < 14.5 and 45.5 < lat < 47
+    by_id = {f["id"]: f["properties"] for f in data["features"]}
+    assert by_id[db["bad"]]["rating"] == {"flag": "not updated", "untrustworthy": True}
+    assert by_id[db["good"]]["rating"] == {"flag": "fine", "untrustworthy": False}
+    other = next(i for i in by_id if i not in (db["bad"], db["good"]))
+    assert by_id[other]["rating"]["flag"] == "absent"
+    e5 = data["stats"]["by_fuel"]["E5"]
+    assert e5["min"] <= e5["median"] <= e5["max"] < 5
+
+    with_suspect = _get(client, "/api/prices", suspect="true")
+    assert with_suspect["stats"]["prices"] == db["counts"][LAST]
+    assert any(p["suspect"] and p["price"] == 9.999
+               for f in with_suspect["features"] for p in f["properties"]["prices"])
+    earlier = _get(client, "/api/prices", date="2015-03-25")
+    assert earlier["stats"]["prices"] == db["counts"]["2015-03-25"]
+
+
+def test_price_filters(db: dict, client: Client) -> None:
+    def prices(**params: object) -> list[dict]:
+        data = _get(client, "/api/prices", **params)
+        return [p | {"station": f["id"], "where": f["geometry"]["coordinates"]}
+                for f in data["features"] for p in f["properties"]["prices"]]
+
+    assert {p["standard"] for p in prices(fuel="petrol")} == {"E5"}
+    assert {p["standard"] for p in prices(fuel="b7,lpg")} == {"B7", "LPG"}
+    assert {p["self_service"] for p in prices(service="self")} == {True}
+    assert {p["self_service"] for p in prices(service="attended")} == {False}
+    assert db["bad"] not in {p["station"] for p in prices(reliable="true")}
+
+    everything = prices()
+    box = [13.6, 45.55, 13.9, 45.75]  # around Trieste
+    inside = prices(bbox=",".join(map(str, box)))
+    assert 0 < len(inside) < len(everything)
+    assert all(box[0] <= p["where"][0] <= box[2] and box[1] <= p["where"][1] <= box[3] for p in inside)
+
+    lon, lat = everything[0]["where"]
+    near = _get(client, "/api/prices", lat=lat, lon=lon, radius_km=2)["features"]
+    assert everything[0]["station"] in {f["id"] for f in near}
+    assert all(f["properties"]["distance_km"] <= 2 for f in near)
+
+
+@pytest.mark.parametrize("params", [
+    {"date": "31/03/2015"}, {"fuel": "kerosene"}, {"bbox": "1,2,3"}, {"bbox": "14,46,13,45"},
+    {"lat": "45.6", "lon": "13.7"}, {"lat": "45.6", "lon": "13.7", "radius_km": "500"},
+    {"bbox": "13,45,14,46", "lat": "45.6", "lon": "13.7", "radius_km": "5"},
+    {"service": "both"}, {"reliable": "maybe"},
+])
+def test_bad_parameters(db: dict, client: Client, params: dict) -> None:
+    assert "error" in _get(client, "/api/prices", 400, **params)
+
+
+def test_missing_day_and_method(db: dict, client: Client) -> None:
+    missing = _get(client, "/api/prices", 404, date="2015-04-10")
+    assert (missing["previous"], missing["next"]) == (LAST, None)
+    assert client.post("/api/prices").status_code == 405
+
+
+def test_station(db: dict, client: Client) -> None:
+    data = _get(client, f"/api/stations/{db['bad']}", date=LAST)
+    assert data["details"]["latitude"] is not None and data["details"]["valid_from"] <= LAST
+    assert data["rating"] == {"flag": "not updated", "untrustworthy": True, "quarter": "2014Q4"}
+    assert data["prices"] and all(isinstance(p["qc_flags"], list) for p in data["prices"])
+    assert data["first_seen"] == "2015-03-25"
+    _get(client, "/api/stations/999999999", 404)
+
+    history = _get(client, f"/api/stations/{db['bad']}/prices", **{"from": "2015-03-20", "to": LAST})
+    assert {p["date"] for p in history["prices"]} == {f"2015-03-{d}" for d in range(25, 32)}
+    _get(client, f"/api/stations/{db['bad']}/prices", 400, **{"from": LAST, "to": "2015-03-25"})
+    _get(client, f"/api/stations/{db['bad']}/prices", 400, **{"from": "2014-01-01", "to": LAST})
+
+
+def test_connection_is_read_only(db: dict) -> None:
+    from django.db import DatabaseError
+
+    _get(Client(), "/api/health")
+    with pytest.raises(DatabaseError, match="read-only"), connection.cursor() as cur:
+        cur.execute("DELETE FROM fuel_price")
+    connection.close()
+    assert db["conn"].execute("SELECT count(*) FROM fuel_price").fetchone()[0] == sum(db["counts"].values())
+
+
+def test_station_history_default_period(db: dict, client: Client) -> None:
+    data = _get(client, f"/api/stations/{db['good']}/prices")
+    assert data["to"] == LAST
+    assert dt.date.fromisoformat(data["from"]) == dt.date(2015, 3, 31) - dt.timedelta(days=89)
