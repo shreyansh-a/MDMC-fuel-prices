@@ -10,6 +10,9 @@ every query in a read-only transaction. Variables:
   FUEL_PRICES_API_SECRET_KEY     Django secret key (default: a random one per process; nothing is signed)
   FUEL_PRICES_API_ALLOWED_HOSTS  host names, space separated (default: localhost 127.0.0.1)
   FUEL_PRICES_API_DEBUG          1 for Django's debug pages (never in production)
+  FUEL_PRICES_UI_TILE_URL        map tiles of the web page, a Leaflet URL template
+                                 (default: OpenStreetMap, https://tile.openstreetmap.org/{z}/{x}/{y}.png)
+  FUEL_PRICES_UI_TILE_ATTRIBUTION  credit shown on the map (default: OpenStreetMap's)
 """
 
 import os
@@ -65,6 +68,14 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 APPEND_SLASH = False
 
 SECURE_CONTENT_TYPE_NOSNIFF = True
+# Tile servers such as OpenStreetMap's need the page's origin in the Referer of tile
+# requests; Django's default ("same-origin") would leave it out.
+SECURE_REFERRER_POLICY = "strict-origin-when-cross-origin"
+
+UI_TILE_URL = _env("UI_TILE_URL", "https://tile.openstreetmap.org/{z}/{x}/{y}.png")
+UI_TILE_ATTRIBUTION = _env(
+    "UI_TILE_ATTRIBUTION",
+    '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors')
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,

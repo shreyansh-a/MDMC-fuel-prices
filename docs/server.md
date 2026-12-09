@@ -6,7 +6,7 @@
 |---|---|
 | `db` | PostgreSQL 17 with PostGIS. The data lives in the `pgdata` volume. |
 | `worker` | [`src/server_worker.py`](../src/server_worker.py): loads the history on first start, then updates the database every day. The raw files, reports and status are in the `fuel_data` volume (`/app/data`). |
-| `api` | The [API](api.md) (Django with gunicorn) at `http://127.0.0.1:8000/api/`, reading the database as the read-only user `fuel_reader`. |
+| `api` | The [map](map.md) at `http://127.0.0.1:8000/` and the [API](api.md) at `http://127.0.0.1:8000/api/` (Django with gunicorn), reading the database as the read-only user `fuel_reader`. |
 
 ## What the worker does
 
@@ -61,6 +61,7 @@ Settings, in `deploy/.env`:
 | `FUEL_PRICES_API_PORT` | `8000` | API port, on 127.0.0.1 only |
 | `FUEL_PRICES_API_WORKERS` | `3` | gunicorn worker processes |
 | `FUEL_PRICES_API_ALLOWED_HOSTS` | `localhost 127.0.0.1` | host names the API answers to |
+| `FUEL_PRICES_UI_TILE_URL`, `FUEL_PRICES_UI_TILE_ATTRIBUTION` | OpenStreetMap | map tiles of the [map](map.md#map-tiles) |
 
 ### Test run: the current quarter and the two before it
 
@@ -113,9 +114,10 @@ run it by hand (it is idempotent):
 docker compose -f deploy/compose.yaml exec db bash /docker-entrypoint-initdb.d/10-reader-role.sh
 ```
 
-The API is published on `127.0.0.1` only. To serve it on the internet, put a
-reverse proxy with HTTPS in front (nginx, Caddy) and add the public host name to
-`FUEL_PRICES_API_ALLOWED_HOSTS`.
+The API and the map are published on `127.0.0.1` only. To serve them on the
+internet, put a reverse proxy with HTTPS in front (nginx, Caddy), add the public
+host name to `FUEL_PRICES_API_ALLOWED_HOSTS`, and for more than light use set a
+tile provider of your own ([map.md](map.md#map-tiles)).
 
 ### Reset
 

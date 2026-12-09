@@ -4,7 +4,7 @@ A read-only JSON API over the [relational database](relational_db.md): the
 prices of any loaded day, by fuel and area, as GeoJSON for a map, plus the
 details, quality flags and price history of each station. Code in
 [`api/`](../api/) (Django); on the server it is the `api` service of
-[`deploy/compose.yaml`](../deploy/compose.yaml) ([server.md](server.md)).
+[`deploy/compose.yaml`](../deploy/compose.yaml) ([server.md](server.md)). The [map page](map.md) at `/` is built on it.
 
 - [Quick start](#quick-start)
 - [Conventions](#conventions)
@@ -171,7 +171,7 @@ GET /api/prices?date=2026-07-15&fuel=diesel&service=self&lat=45.6495&lon=13.7768
 |---|---|
 | `station_id` (also the feature `id`) | MIMIT station code, stable over time |
 | `station_name`, `brand`, `operator` | as published; `station_name` is sometimes only a code |
-| `station_type` | `Strada Statale` (state road), `Autostradale` (motorway), `Altro` (other) |
+| `station_type` | as published: `Stradale` (road) or `Autostradale` (motorway); older archives also use `Strada Statale` and `Altro` |
 | `address`, `municipality`, `province` | as published |
 | `rating` | `{flag, untrustworthy}`, see [Ratings](#ratings-and-quality-flags); `null` if the day has no rating |
 | `distance_km` | distance from the circle's centre (only with `lat`/`lon`/`radius_km`) |
@@ -314,6 +314,7 @@ Every error is JSON with an `error` message.
 | [`api/prices/queries.py`](../api/prices/queries.py) | SQL: the map query, a station's day, its history |
 | [`api/prices/models.py`](../api/prices/models.py) | unmanaged models of the single-key tables |
 | [`deploy/db-init/10-reader-role.sh`](../deploy/db-init/10-reader-role.sh) | the read-only database user |
+| [`api/prices/ui.py`](../api/prices/ui.py), [`api/prices/ui/`](../api/prices/ui/) | the [map page](map.md) |
 
 - **Read only.** The API connects as `fuel_reader`, which has `SELECT` and
   nothing else, and every transaction is read-only. Django runs without admin,
@@ -336,6 +337,7 @@ Every error is JSON with an `error` message.
 | `FUEL_PRICES_API_ALLOWED_HOSTS` | `localhost 127.0.0.1` | host names answered, space separated |
 | `FUEL_PRICES_API_SECRET_KEY` | random per process | Django secret key (nothing is signed) |
 | `FUEL_PRICES_API_DEBUG` | off | `1` for Django's debug pages; never in production |
+| `FUEL_PRICES_UI_TILE_URL`, `FUEL_PRICES_UI_TILE_ATTRIBUTION` | OpenStreetMap | map tiles of the [map page](map.md#map-tiles) |
 
 ## Run it locally
 
@@ -346,6 +348,8 @@ Against any copy of the database, e.g. one filled by
 pip install -r deploy/requirements-server.txt
 FUEL_PRICES_API_DATABASE_URL=postgresql:///fuel_prices python api/manage.py runserver
 ```
+
+The map is then at http://127.0.0.1:8000/.
 
 ## Tests
 

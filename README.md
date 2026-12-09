@@ -39,3 +39,4 @@ MDMC project for curating fuel price data in Italy
 - 2026-12-09 catchup_relational.py: archived quarters after the backfill; daily flags from the db
 - 2026-12-09 server: deploy/ (Docker Compose: PostgreSQL + worker), server_worker.py; docs/server.md
 - 2026-12-09 api/: Django read-only JSON API (prices by date and area, stations); docs/api.md
+- 2026-12-09 api/prices/ui/: map page (Leaflet) at /, search by day, fuel and area; docs/map.md

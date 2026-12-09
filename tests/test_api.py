@@ -213,3 +213,49 @@ def test_station_history_default_period(db: dict, client: Client) -> None:
     data = _get(client, f"/api/stations/{db['good']}/prices")
     assert data["to"] == LAST
     assert dt.date.fromisoformat(data["from"]) == dt.date(2015, 3, 31) - dt.timedelta(days=89)
+
+
+# ---------------------------------------------------------------- map page (no database needed)
+
+
+def test_map_page(client: Client) -> None:
+    """The page fills in the tile settings, escaped, and only allows its own files, the API and the tiles."""
+    from django.conf import settings
+    from prices import ui
+
+    response = client.get("/")
+    assert response.status_code == 200
+    page = response.content.decode()
+    assert "{tile_url}" not in page and "{tile_attribution}" not in page
+    assert f'data-tile-url="{settings.UI_TILE_URL}"' in page
+    assert "&lt;a href=" in page  # the attribution's HTML is escaped inside the attribute
+    csp = response["Content-Security-Policy"]
+    assert "script-src 'self'" in csp and "connect-src 'self'" in csp
+    assert f"img-src 'self' data: {ui.tile_origin(settings.UI_TILE_URL)}" in csp
+    assert response["Referrer-Policy"] == "strict-origin-when-cross-origin"  # tile servers need the origin
+    assert client.head("/").status_code == 200
+    assert client.post("/").status_code == 405
+
+
+def test_map_page_files(client: Client) -> None:
+    """Every file the page links is served, and nothing outside api/prices/ui/."""
+    import re
+
+    page = client.get("/").content.decode()
+    for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', page):
+        assert client.get(path).status_code == 200, path
+    # Django refuses a path out of the folder (SuspiciousFileOperation: 400 to the client)
+    outside = Client(raise_request_exception=False)
+    for path in ["/ui/../ui.py", "/ui/%2e%2e/ui.py", "/ui/../../fuelapi/settings.py", "/ui/missing.js"]:
+        assert outside.get(path).status_code in (400, 404), path
+
+
+@pytest.mark.parametrize("url, origin", [
+    ("https://tile.openstreetmap.org/{z}/{x}/{y}.png", "https://tile.openstreetmap.org"),
+    ("https://{s}.tile.example.org/{z}/{x}/{y}.png", "https://*.tile.example.org"),
+    ("http://tiles.local:8080/{z}/{x}/{y}.png", "http://tiles.local:8080"),
+])
+def test_tile_origin(url: str, origin: str) -> None:
+    from prices import ui
+
+    assert ui.tile_origin(url) == origin
