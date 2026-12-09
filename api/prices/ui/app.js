@@ -5,7 +5,8 @@
  * so that a view can be bookmarked or shared. No build step: plain JavaScript and Leaflet.
  * Around a point, every new position (a click, the browser's location as it changes)
  * also asks /api/optimal for the best stations by price and driving distance, and the
- * route to the best one (or to the station selected) is drawn on the map.
+ * route to the best one (or to the station selected) is drawn on the map. The address
+ * bar suggests places as you type (/api/geocode) and searches around the one chosen.
  */
 "use strict";
 
@@ -17,6 +18,9 @@
   const OPTIMAL_LIMIT = 5;           // best stations listed, and their routes drawn
   const MAX_OPTIMAL_KM = 25;         // as MAX_OPTIMAL_RADIUS_KM of the API
   const FOLLOW_MIN_KM = 0.2;         // a followed location searches again after moving this far
+  const SUGGEST_DELAY_MS = 300;      // pause in the typing before asking for suggestions
+  const SUGGEST_MIN_CHARS = 3;
+  const SUGGEST_LIMIT = 6;
   const ROUTE_COLOUR = "#7b2cbf";    // apart from the price colours, blue to red
   const PREFER_TEXT = {"0.8": "cheapest, even a bit farther", "0.5": "price and distance balanced",
                        "0.2": "closest, even a bit dearer"};
@@ -43,6 +47,7 @@
   let data = null, rows = [], scale = null;
   let optimal = null, routeStation = null, watchId = null;
   let pricesSeq = 0, stationSeq = 0, optimalSeq = 0;
+  let suggestions = [], activeSuggestion = -1, suggestTimer = null, suggestSeq = 0;
 
   // ------------------------------------------------------------------ helpers
 
@@ -290,6 +295,7 @@
     map.on("click", (e) => {
       if (state.mode !== "point") return;
       stopFollowing();  // a place chosen by hand replaces the followed location
+      $("address").value = "";
       setPoint(e.latlng.lat, e.latlng.lng);
     });
   }
@@ -340,6 +346,7 @@
       return;
     }
     message("Finding your location…");
+    $("address").value = "";
     let first = true;
     watchId = navigator.geolocation.watchPosition(
       (pos) => {
@@ -368,6 +375,95 @@
     watchId = null;
     $("locate").textContent = "Use my location";
     $("locate").setAttribute("aria-pressed", "false");
+  }
+
+  // ------------------------------------------------------------ address bar
+
+  /** Suggestions while typing (after a pause), arrows and Enter to choose, Escape to close. */
+  function bindSearch() {
+    const input = $("address");
+    input.addEventListener("input", () => {
+      clearTimeout(suggestTimer);
+      const query = input.value.trim();
+      if (query.length < SUGGEST_MIN_CHARS) {
+        suggestSeq++;
+        showSuggestions([]);
+        return;
+      }
+      suggestTimer = setTimeout(() => suggest(query), SUGGEST_DELAY_MS);
+    });
+    input.addEventListener("keydown", (e) => {
+      const query = input.value.trim();
+      if ((e.key === "ArrowDown" || e.key === "ArrowUp") && suggestions.length) {
+        e.preventDefault();
+        const step = e.key === "ArrowDown" ? 1 : -1;
+        setActiveSuggestion((activeSuggestion + step + suggestions.length) % suggestions.length);
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        if (suggestions.length) chooseSuggestion(suggestions[Math.max(activeSuggestion, 0)]);
+        else if (query.length >= SUGGEST_MIN_CHARS) {
+          clearTimeout(suggestTimer);
+          suggest(query, true);  // Enter before the suggestions came: one search, take the first
+        }
+      } else if (e.key === "Escape") {
+        showSuggestions([]);
+      }
+    });
+    input.addEventListener("blur", () => showSuggestions([]));
+  }
+
+  /** Suggestions while typing; with `final` (Enter), one search whose first place is taken. */
+  async function suggest(query, final = false) {
+    const seq = ++suggestSeq;
+    const centre = map.getCenter();  // nearer places first
+    if (final) showSuggestions([], "Searching…");
+    try {
+      const result = await getJSON("geocode", {q: query, limit: SUGGEST_LIMIT, final: final ? "true" : "",
+                                               lat: centre.lat.toFixed(3), lon: centre.lng.toFixed(3)});
+      if (seq !== suggestSeq) return;
+      if (final && result.results.length) chooseSuggestion(result.results[0]);
+      else showSuggestions(result.results, "No place found in Italy.");
+    } catch (error) {
+      if (seq !== suggestSeq) return;
+      showSuggestions([], final ? error.message : "No suggestions right now: press Enter to search.");
+    }
+  }
+
+  /** The suggestions list; `empty` is shown when there are none (nothing shown without it). */
+  function showSuggestions(results, empty = "") {
+    suggestions = results;
+    activeSuggestion = -1;
+    const items = results.map((r, i) => el("li", {
+      id: `suggestion-${i}`, role: "option", "aria-selected": "false",
+      // mousedown, not click: it comes before the input's blur, which closes the list
+      onmousedown: (e) => { e.preventDefault(); chooseSuggestion(r); },
+    }, el("span", {class: "name"}, r.name), r.detail ? el("span", {class: "sub"}, r.detail) : null));
+    if (!results.length && empty) items.push(el("li", {class: "empty", role: "presentation"}, empty));
+    const list = $("suggestions");
+    list.replaceChildren(...items);
+    list.hidden = !items.length;
+    $("address").setAttribute("aria-expanded", String(Boolean(results.length)));
+    $("address").removeAttribute("aria-activedescendant");
+  }
+
+  function setActiveSuggestion(i) {
+    activeSuggestion = i;
+    [...$("suggestions").children].forEach((li, k) => {
+      li.classList.toggle("active", k === i);
+      li.setAttribute("aria-selected", String(k === i));
+    });
+    $("address").setAttribute("aria-activedescendant", `suggestion-${i}`);
+    $(`suggestion-${i}`).scrollIntoView({block: "nearest"});
+  }
+
+  /** Search around the place chosen: the prices, the best stations and their routes. */
+  function chooseSuggestion(place) {
+    clearTimeout(suggestTimer);
+    suggestSeq++;
+    $("address").value = place.label;
+    showSuggestions([]);
+    stopFollowing();
+    setPoint(place.lat, place.lon);
   }
 
   // ------------------------------------------------------- optimal stations
@@ -779,6 +875,7 @@
   async function start() {
     initMap();
     bindForm();
+    bindSearch();
     readHash();
     busy(true);
     let dates, fuels;

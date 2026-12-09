@@ -27,9 +27,11 @@ api/
 │   ├── urls.py                # /  →  map page;  /ui/…  →  page files;  /api/…  →  prices app
 │   └── wsgi.py                # entry point for gunicorn
 └── prices/                    # the single Django app
-    ├── urls.py                # the 6 API routes
+    ├── urls.py                # the 8 API routes
     ├── views.py               # read parameters → call queries → build JSON
     ├── queries.py             # raw SQL for the heavy queries
+    ├── routing.py             # /api/optimal: road network + src/optimal_station.py
+    ├── geocode.py             # /api/geocode: address suggestions (Photon) and search (Nominatim)
     ├── models.py              # unmanaged models mirroring the pipeline's tables
     ├── ui.py                  # view of the map page (+ security headers)
     └── ui/                    # index.html, app.js, app.css, vendor/leaflet/
@@ -44,8 +46,10 @@ browser ──► gunicorn (3 worker processes, port 8000)
                     ├─ "/ui/…"    ─► django.views.static.serve → JS, CSS and Leaflet files
                     └─ "/api/…"   ─► prices/urls.py ─► views.py
                                           ├─ models.py  (ORM: small lookups)
-                                          └─ queries.py (raw SQL: map, station, history)
-                                                  └─► PostgreSQL, as fuel_reader (read-only)
+                                          ├─ queries.py (raw SQL: map, station, history)
+                                          │       └─► PostgreSQL, as fuel_reader (read-only)
+                                          ├─ routing.py (road network in memory, optimal_station.py)
+                                          └─ geocode.py (─► Photon, Nominatim: addresses)
 ```
 
 The middleware is minimal:
@@ -139,6 +143,7 @@ wrapped by one `@api` decorator:
   | `BadRequest` (a parameter is missing or invalid) | 400 |
   | `NotFound` (unknown day or station; for a day, with the previous and next loaded days) | 404 |
   | `DatabaseError` | 503, logged |
+  | `RoadMapUnavailable`, `GeocoderUnavailable` (no road network yet; address service down) | 503 |
 
 - **Caching:** `Cache-Control: public, max-age=300`, since the data changes once
   a day.
@@ -190,7 +195,7 @@ calls it.
 |---|---|
 | The pipeline owns the data | Django never writes, migrates or defines the schema: one source of truth, the YAML definition, with tests holding the models to it |
 | Read-only at every level | a database user with only `SELECT`, read-only transactions, GET-only views |
-| Plain Django, not DRF | six read-only endpoints need no serializers, viewsets or authentication |
+| Plain Django, not DRF | eight read-only endpoints need no serializers, viewsets or authentication |
 | ORM for lookups, SQL for the heavy queries | each is used where it is clearer and faster |
 | Stateless | no sessions or tables of its own, so gunicorn processes can be added freely |
 | No front-end build | plain JavaScript and a vendored Leaflet: nothing to compile, and no files from a CDN |

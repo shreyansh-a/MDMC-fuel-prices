@@ -7,6 +7,7 @@
 /api/stations/<id>               a station on a day: details, prices with quality flags, rating
 /api/stations/<id>/prices        a station's prices over a period
 /api/optimal                     around a point: the best stations by price and driving distance, with routes
+/api/geocode                     address suggestions while typing, for the map's search bar
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from django.http import HttpRequest, JsonResponse
 from django.utils.cache import patch_cache_control
 from django.views.decorators.http import require_GET
 
-from . import queries, routing
+from . import geocode, queries, routing
 from .models import DailyDetail, FuelStandard, Station, StationVersion
 
 log = logging.getLogger(__name__)
@@ -63,7 +64,7 @@ def api(view: Callable) -> Callable:
         except DatabaseError:
             log.exception("database error")
             return JsonResponse({"error": "database unavailable"}, status=503)
-        except routing.RoadMapUnavailable as e:
+        except (routing.RoadMapUnavailable, geocode.GeocoderUnavailable) as e:
             return JsonResponse({"error": str(e)}, status=503)
         patch_cache_control(response, public=True, max_age=CACHE_SECONDS)
         return response
@@ -297,6 +298,30 @@ def optimal(request: HttpRequest) -> dict:
         "best": found[0]["station_id"] if found else None,
         "stations": found,
     }
+
+
+@api
+def geocode_view(request: HttpRequest) -> dict:
+    """Addresses and places in Italy matching `q` (at least 3 characters): where the user
+    is, for the search bar of the map. Parameters: q, limit (1-10, default 5), lat and lon
+    (optional: nearer places first), final (true: the search of Enter, from Nominatim; else
+    suggestions while typing, from Photon). See api/prices/geocode.py.
+    """
+    query = " ".join(request.GET.get("q", "").split())
+    if not geocode.MIN_CHARS <= len(query) <= geocode.MAX_CHARS:
+        raise BadRequest(f"q: expected {geocode.MIN_CHARS} to {geocode.MAX_CHARS} characters")
+    limit = _number(request, "limit")
+    limit = 5 if limit is None else limit
+    if not (limit == int(limit) and 1 <= limit <= geocode.MAX_RESULTS):
+        raise BadRequest(f"limit: expected a whole number from 1 to {geocode.MAX_RESULTS}")
+    lat, lon = _number(request, "lat"), _number(request, "lon")
+    if (lat is None) != (lon is None):
+        raise BadRequest("give both lat and lon, or neither")
+    if lat is not None and not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        raise BadRequest("lat or lon out of range")
+    if _flag(request, "final"):
+        return {"query": query, "results": geocode.search(query, int(limit))}
+    return {"query": query, "results": geocode.suggest(query, int(limit), lat, lon)}
 
 
 @api

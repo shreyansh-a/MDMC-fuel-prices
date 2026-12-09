@@ -70,6 +70,9 @@ services:
       FUEL_PRICES_UI_TILE_URL: ${FUEL_PRICES_UI_TILE_URL:-}
       FUEL_PRICES_UI_TILE_ATTRIBUTION: ${FUEL_PRICES_UI_TILE_ATTRIBUTION:-}
       FUEL_PRICES_ROAD_GRAPH: /app/data/osm/fvg_drive.graphml
+      FUEL_PRICES_GEOCODER_URL: ${FUEL_PRICES_GEOCODER_URL:-}
+      FUEL_PRICES_GEOCODER_BBOX: ${FUEL_PRICES_GEOCODER_BBOX:-}
+      FUEL_PRICES_NOMINATIM_URL: ${FUEL_PRICES_NOMINATIM_URL:-}
     volumes:
       # the worker's data: only the road network (data/osm/) is read
       - fuel_data:/app/data:ro

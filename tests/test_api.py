@@ -343,3 +343,107 @@ def test_optimal_without_road_network(db: dict, client: Client, monkeypatch: pyt
     with override_settings(ROAD_GRAPH=str(tmp_path / "missing.graphml")):
         data = _get(client, "/api/optimal", 503, lat=45.65, lon=13.77)
     assert "road network" in data["error"]
+
+
+# ---------------------------------------------------------------- /api/geocode
+
+PHOTON = {"type": "FeatureCollection", "features": [
+    {"type": "Feature", "geometry": {"type": "Point", "coordinates": [13.2444032, 46.0581399]},
+     "properties": {"type": "street", "name": "Via Aquileia", "city": "Udine", "county": "Udine",
+                    "state": "Friuli Venezia Giulia", "postcode": "33100", "countrycode": "IT"}},
+    {"type": "Feature", "geometry": {"type": "Point", "coordinates": [13.2444, 46.0581]},
+     "properties": {"type": "street", "name": "Via Aquileia", "city": "Udine", "county": "Udine",
+                    "state": "Friuli Venezia Giulia", "postcode": "33100", "countrycode": "IT"}},
+    {"type": "Feature", "geometry": {"type": "Point", "coordinates": [13.80, 45.65]},
+     "properties": {"type": "house", "street": "Via Roma", "housenumber": "3", "city": "Trieste",
+                    "state": "Friuli Venezia Giulia", "countrycode": "IT"}},
+    {"type": "Feature", "geometry": {"type": "Point", "coordinates": [14.5, 46.05]},
+     "properties": {"type": "city", "name": "Ljubljana", "countrycode": "SI"}},
+]}
+
+
+@pytest.fixture
+def photon(monkeypatch: pytest.MonkeyPatch) -> list:
+    """Photon replaced by PHOTON; records the requests."""
+    from prices import geocode
+
+    calls = []
+
+    def fetch(query: str, limit: int, bias: tuple[float, float] | None) -> dict:
+        calls.append((query, limit, bias))
+        return PHOTON
+
+    geocode._cached.cache_clear()
+    monkeypatch.setattr(geocode, "_fetch", fetch)
+    yield calls
+    geocode._cached.cache_clear()
+
+
+def test_geocode_suggestions(client: Client, photon: list) -> None:
+    data = _get(client, "/api/geocode", q="  Via   Aquileia ", lat="46.0637", lon="13.2346")
+    assert data["query"] == "Via Aquileia"
+    assert data["results"] == [
+        {"label": "Via Aquileia, 33100 Udine, Friuli Venezia Giulia", "name": "Via Aquileia",
+         "detail": "33100 Udine, Friuli Venezia Giulia", "lat": 46.0581399, "lon": 13.2444032, "type": "street"},
+        {"label": "Via Roma 3, Trieste, Friuli Venezia Giulia", "name": "Via Roma 3",
+         "detail": "Trieste, Friuli Venezia Giulia", "lat": 45.65, "lon": 13.8, "type": "house"},
+    ]  # the duplicate and the place outside Italy are left out
+    assert photon == [("via aquileia", 5, (46.1, 13.2))]
+    _get(client, "/api/geocode", q="via aquileia", lat="46.08", lon="13.24")  # same words, ~same place: cached
+    assert len(photon) == 1
+    assert len(_get(client, "/api/geocode", q="via aquileia", limit=1)["results"]) == 1
+
+
+@pytest.mark.parametrize("params", [
+    {}, {"q": "ab"}, {"q": "x" * 201}, {"q": "udine", "limit": "0"}, {"q": "udine", "limit": "11"},
+    {"q": "udine", "lat": "46"}, {"q": "udine", "lat": "95", "lon": "13"},
+])
+def test_geocode_bad_parameters(client: Client, photon: list, params: dict) -> None:
+    assert "error" in _get(client, "/api/geocode", 400, **params)
+    assert not photon
+
+
+def test_geocode_final_search_uses_nominatim(client: Client, monkeypatch: pytest.MonkeyPatch,
+                                             photon: list) -> None:
+    from prices import geocode
+
+    sent = []
+
+    class Response:
+        def raise_for_status(self) -> None:
+            pass
+
+        def json(self) -> list:
+            return [{"display_name": "Bar Roma, 3, Via Roma, Città Vecchia, Trieste, Friuli Venezia Giulia, 34121, Italia",
+                     "lat": "45.6500", "lon": "13.7700", "type": "house",
+                     "address": {"road": "Via Roma", "house_number": "3", "city": "Trieste", "postcode": "34121",
+                                 "state": "Friuli Venezia Giulia"}}]
+
+    def get(url: str, params: dict, **kwargs: object) -> Response:
+        sent.append(params)
+        return Response()
+
+    geocode._cached_search.cache_clear()
+    monkeypatch.setattr(geocode.requests, "get", get)
+    data = _get(client, "/api/geocode", q="Via Roma 3 Trieste", final="true", limit=1)
+    assert data["results"] == [{"label": "Via Roma 3, 34121 Trieste, Friuli Venezia Giulia", "name": "Via Roma 3",
+                                "detail": "34121 Trieste, Friuli Venezia Giulia",
+                                "lat": 45.65, "lon": 13.77, "type": "house"}]
+    assert sent[0]["countrycodes"] == "it" and sent[0]["limit"] == 1 and not photon
+    geocode._cached_search.cache_clear()
+
+
+def test_geocode_service_down(client: Client, monkeypatch: pytest.MonkeyPatch) -> None:
+    import requests
+    from prices import geocode
+
+    def down(*args: object, **kwargs: object) -> None:
+        raise requests.ConnectionError("no route to host")
+
+    geocode._cached.cache_clear()
+    monkeypatch.setattr(geocode.requests, "get", down)
+    monkeypatch.setattr(geocode, "_down_until", 0.0)
+    assert "not available" in _get(client, "/api/geocode", 503, q="udine")["error"]
+    assert "not available" in _get(client, "/api/geocode", 503, q="trieste")["error"]  # paused: not asked
+    geocode._cached_search.cache_clear()
+    assert "not available" in _get(client, "/api/geocode", 503, q="udine", final="true")["error"]

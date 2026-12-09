@@ -15,6 +15,7 @@ On the server it is served by the `api` service at **http://127.0.0.1:8000/**
 | **Day** | any loaded day; ‹ and › jump to the previous or next day with prices, skipping the gaps. A day that is not loaded shows the nearest loaded days |
 | **Fuel** | a fuel standard (E5, B7, XTL, LPG, CNG, LNG) or a class (petrol, diesel, LPG, natural gas), as `fuel` in [`/api/prices`](api.md#get-apiprices) |
 | **Service** | self-service, attended or both |
+| **Address** | type where you are: places are suggested as you type (arrows and Enter, or a click, to choose); Enter without a suggestion searches the address. The search then runs around it, as **Around a point** ([`/api/geocode`](api.md#get-apigeocode)) |
 | **Area: Map view** | at first, every station of the database, and the map fits them; after moving the map, **Search this area** searches what is on screen |
 | **Area: Around a point** | click the map (or **Use my location**) to search a circle of the chosen radius; the list then shows each station's distance |
 | **Use my location** | follows the browser's location: the search moves with you, again every time you have moved 200 m. **Stop following**, a click on the map or **Map view** ends it |
@@ -33,8 +34,8 @@ Grey dots have only suspect prices.
 
 ### Best by price and distance
 
-Around a point, every time the centre changes (a click on the map, a link, the
-radius, or your location as it moves) and every time the fuel, service, day or
+Around a point, every time the centre changes (an address, a click on the map,
+a link, the radius, or your location as it moves) and every time the fuel, service, day or
 reliable filter changes, the page asks [`/api/optimal`](api.md#get-apioptimal)
 for the stations worth driving to, and shows above the list the five best by
 a trade-off of price and driving distance, with the distance and time by road.
@@ -91,9 +92,9 @@ http://127.0.0.1:8000/#date=2026-07-15&fuel=diesel&service=self&at=45.6495,13.77
   `/ui/` itself; no `collectstatic` or web server is needed.
 - **Only the API.** The page reads [`/api/dates`](api.md#get-apidates),
   [`/api/fuels`](api.md#get-apifuels), [`/api/prices`](api.md#get-apiprices),
-  [`/api/optimal`](api.md#get-apioptimal) and the two
+  [`/api/optimal`](api.md#get-apioptimal), [`/api/geocode`](api.md#get-apigeocode) and the two
   [station](api.md#get-apistationsid) endpoints, and nothing else. The routes come
-  from the API, so no routing service is called from the browser.
+  from the API, so no routing or address service is called from the browser.
 - **Many stations.** The dots are drawn on a canvas, which copes with many
   thousands of points better than one element per station. Tested with the FVG
   test run (about 400 stations a search); with all of Italy (`ALL`), the first

@@ -11,7 +11,7 @@ details, quality flags and price history of each station. Code in
 - Endpoints: [`health`](#get-apihealth) · [`dates`](#get-apidates) ·
   [`fuels`](#get-apifuels) · [`prices`](#get-apiprices) ·
   [`stations/<id>`](#get-apistationsid) · [`stations/<id>/prices`](#get-apistationsidprices) ·
-  [`optimal`](#get-apioptimal)
+  [`optimal`](#get-apioptimal) · [`geocode`](#get-apigeocode)
 - [Ratings and quality flags](#ratings-and-quality-flags)
 - [Errors](#errors)
 - [Implementation](#implementation) · [Run it locally](#run-it-locally) · [Tests](#tests)
@@ -330,6 +330,37 @@ server, by the worker on its first start ([server.md](server.md#the-road-network
 Each API process loads it once (about 10 s and 1 GB); a search then takes
 0.3–1 s. Until the file is there the endpoint answers 503.
 
+## `GET /api/geocode`
+
+Where the user is, from an address: the search bar of the [map](map.md#using-it).
+The page asks here, never another site, so its Content-Security-Policy stays
+"own origin only".
+
+| Parameter | Default | |
+|---|---|---|
+| `q` | (required) | 3 to 200 characters |
+| `limit` | `5` | 1–10 places |
+| `lat`, `lon` | — | both or neither: nearer places first (suggestions only) |
+| `final` | `false` | `false`: suggestions while typing, from [Photon](https://photon.komoot.io); `true`: the search of Enter, from [Nominatim](https://nominatim.org) |
+
+Two services because OpenStreetMap's Nominatim forbids search-as-you-type, which
+Photon is made for; Nominatim is used for one deliberate search, at most one
+request a second per process, so the search still works when the public Photon
+is slow. Places outside Italy are left out; answers are cached per process. A
+service that does not answer within 4 s (8 s for Nominatim) gives 503, and after
+a Photon failure Photon is not asked again for a minute.
+
+```
+GET /api/geocode?q=via+aquileia+udine&lat=46.06&lon=13.23
+```
+
+```json
+{"query": "via aquileia udine",
+ "results": [{"label": "Via Aquileia, 33100 Udine, Friuli Venezia Giulia", "name": "Via Aquileia",
+              "detail": "33100 Udine, Friuli Venezia Giulia", "lat": 46.0581399, "lon": 13.2444032,
+              "type": "street"}]}
+```
+
 ## Ratings and quality flags
 
 **Station rating.** Each finished quarter, every station is checked
@@ -370,6 +401,7 @@ Every error is JSON with an `error` message.
 | | the station is unknown | `{"error": "no station 999999999"}` |
 | 405 | a method other than `GET` | |
 | 503 | the database is unreachable | `{"error": "database unavailable"}` |
+| | `/api/geocode`: the address service did not answer | `{"error": "the street search is not available right now"}` |
 | | `/api/optimal`: the road network is not downloaded yet | `{"error": "the road network is not available yet (fvg_drive.graphml): run ..."}` |
 
 ## Implementation
@@ -382,6 +414,7 @@ How the Django code is organised: [django_architecture.md](django_architecture.m
 | [`api/prices/views.py`](../api/prices/views.py) | endpoints, parameter checks, errors |
 | [`api/prices/queries.py`](../api/prices/queries.py) | SQL: the map query, a station's day, its history |
 | [`api/prices/models.py`](../api/prices/models.py) | unmanaged models of the single-key tables |
+| [`api/prices/geocode.py`](../api/prices/geocode.py) | `/api/geocode`: Photon suggestions, the Nominatim search, their cache and limits |
 | [`api/prices/routing.py`](../api/prices/routing.py) | `/api/optimal`: the road network, loaded once per process, and the call to [`src/optimal_station.py`](../src/optimal_station.py) |
 | [`deploy/db-init/10-reader-role.sh`](../deploy/db-init/10-reader-role.sh) | the read-only database user |
 | [`api/prices/ui.py`](../api/prices/ui.py), [`api/prices/ui/`](../api/prices/ui/) | the [map page](map.md) |
@@ -408,6 +441,8 @@ How the Django code is organised: [django_architecture.md](django_architecture.m
 | `FUEL_PRICES_API_SECRET_KEY` | random per process | Django secret key (nothing is signed) |
 | `FUEL_PRICES_API_DEBUG` | off | `1` for Django's debug pages; never in production |
 | `FUEL_PRICES_UI_TILE_URL`, `FUEL_PRICES_UI_TILE_ATTRIBUTION` | OpenStreetMap | map tiles of the [map page](map.md#map-tiles) |
+| `FUEL_PRICES_GEOCODER_URL`, `FUEL_PRICES_GEOCODER_BBOX` | Photon, Italy | suggestions of `/api/geocode` |
+| `FUEL_PRICES_NOMINATIM_URL` | OpenStreetMap's Nominatim | the search of Enter |
 | `FUEL_PRICES_ROAD_GRAPH` | `data/osm/fvg_drive.graphml` of the repository | road network of `/api/optimal` |
 
 ## Run it locally
