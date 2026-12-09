@@ -10,3 +10,8 @@ pyyaml>=6.0
 ipykernel>=6.29
 # Tests (tests/, python -m pytest)
 pytest>=8.0
+# Optimal station draft (src/optimal_station.py): road network, geocoding, figures
+osmnx>=2.0
+geopy>=2.4
+plotly>=6.0
+scikit-learn>=1.5
