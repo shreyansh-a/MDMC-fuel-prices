@@ -11,10 +11,12 @@ Only the live data are used: the latest published day.
 3. a trade-off between price and driving distance ranks the stations.
 
 Everything is a function that takes and returns plain pandas objects, and the
-figures are Plotly figures, so a Django view can reuse them:
+figures are Plotly figures, so a Django view can reuse them. The API endpoint
+/api/optimal (api/prices/routing.py, docs/api.md) does, with the prices of the
+database instead of the live files and the route of each station:
 
     stations = load_live_stations()                      # once a day, cache it
-    found = find_stations(graph, stations, lon, lat)     # DataFrame, JSON-ready
+    found = find_stations(graph, stations, lon, lat, routes=True)   # DataFrame, JSON-ready
     html = position_figure(found, "Trieste", 8).to_html(full_html=False, include_plotlyjs="cdn")
 
 Usage:
@@ -37,14 +39,17 @@ import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import networkx as nx
 import numpy as np
 import pandas as pd
-import plotly.graph_objects as go
 from geopy.distance import geodesic
 
 from ingest import DATA_DIR, FVG_PROVINCES
+
+if TYPE_CHECKING:  # plotly is imported by the figure functions only: the API does not need it
+    import plotly.graph_objects as go
 
 log = logging.getLogger("optimal_station")
 
@@ -99,7 +104,9 @@ def download_graph(path: Path = GRAPH_PATH, place: str = OSM_PLACE, force: bool 
     area.to_file(path.parent / BOUNDARY_PATH.name, driver="GeoJSON")
     graph = ox.graph_from_polygon(area.geometry.iloc[0], network_type="drive")
     graph = ox.routing.add_edge_travel_times(ox.routing.add_edge_speeds(graph))
-    ox.save_graphml(graph, path)
+    partial = path.with_name(path.name + ".part")  # readers (the API) never see half a file
+    ox.save_graphml(graph, partial)
+    partial.replace(path)
     log.info("%s: %d nodes, %d edges", path, len(graph.nodes), len(graph.edges))
     return graph
 
@@ -201,29 +208,75 @@ def within_radius(stations: pd.DataFrame, lon: float, lat: float, max_dist_km: f
     return out[out["straight_km"] <= max_dist_km].reset_index(drop=True)
 
 
-def nearest_nodes(graph, lons, lats) -> np.ndarray:
-    """Nearest graph node of each (lon, lat), by osmnx."""
-    import osmnx as ox
+def _node_index(graph):
+    """(node ids, BallTree on their lat/lon in radians), built once per graph and kept in it.
 
-    return np.asarray(ox.distance.nearest_nodes(graph, X=list(lons), Y=list(lats)))
+    The same haversine BallTree as osmnx's nearest_nodes on an unprojected graph,
+    without rebuilding it on every call (about 0.6 s for the FVG network).
+    """
+    from sklearn.neighbors import BallTree
+
+    cached = graph.graph.get("_node_index")
+    if cached is None or cached[0].size != graph.number_of_nodes():
+        nodes = np.asarray(list(graph.nodes))
+        coords = np.radians([[graph.nodes[n]["y"], graph.nodes[n]["x"]] for n in nodes])
+        cached = graph.graph["_node_index"] = (nodes, BallTree(coords, metric="haversine"))
+    return cached
+
+
+def nearest_nodes(graph, lons, lats) -> np.ndarray:
+    """Nearest graph node of each (lon, lat) (great-circle distance)."""
+    nodes, tree = _node_index(graph)
+    points = np.radians(np.column_stack([np.asarray(lats, dtype=float), np.asarray(lons, dtype=float)]))
+    return nodes[tree.query(points, k=1, return_distance=False)[:, 0]]
+
+
+def _fastest_edge(graph, u, v) -> dict:
+    """The data of the edge u->v that the fastest route takes (the quickest of the parallel edges)."""
+    return min(graph[u][v].values(), key=lambda d: d.get("travel_time", math.inf))
 
 
 def _edge_length_m(graph, u, v) -> float:
-    """Length of the edge u->v that the fastest route takes (the quickest of the parallel edges)."""
-    best = min(graph[u][v].values(), key=lambda d: d.get("travel_time", math.inf))
-    return float(best.get("length", 0.0))
+    """Length of the edge u->v that the fastest route takes."""
+    return float(_fastest_edge(graph, u, v).get("length", 0.0))
 
 
-def drive_metrics(graph, origin, targets: list, cutoff_s: float) -> dict:
-    """{node: (km, minutes)} of the fastest route from `origin` to each reachable target node."""
+def drive_routes(graph, origin, targets: list, cutoff_s: float) -> dict:
+    """{node: (km, minutes, path)} of the fastest route from `origin` to each reachable target
+    node; `path` is the list of nodes of the route."""
     times, paths = nx.single_source_dijkstra(graph, origin, weight="travel_time", cutoff=cutoff_s)
     out = {}
     for node in set(targets):
         if node in times:
             path = paths[node]
             metres = sum(_edge_length_m(graph, u, v) for u, v in zip(path, path[1:], strict=False))
-            out[node] = (metres / 1000.0, times[node] / 60.0)
+            out[node] = (metres / 1000.0, times[node] / 60.0, path)
     return out
+
+
+def drive_metrics(graph, origin, targets: list, cutoff_s: float) -> dict:
+    """{node: (km, minutes)} of the fastest route from `origin` to each reachable target node."""
+    return {node: (km, minutes) for node, (km, minutes, _) in drive_routes(graph, origin, targets, cutoff_s).items()}
+
+
+def route_coords(graph, path: list) -> list[tuple[float, float]]:
+    """The (lon, lat) points of a route along the roads: the shape of each edge where the
+    map has it (osmnx `geometry`), else the straight line between its two nodes."""
+    if not path:
+        return []
+    points = [(graph.nodes[path[0]]["x"], graph.nodes[path[0]]["y"])]
+    for u, v in zip(path, path[1:], strict=False):
+        end = (graph.nodes[v]["x"], graph.nodes[v]["y"])
+        geometry = _fastest_edge(graph, u, v).get("geometry")
+        if geometry is None:
+            points.append(end)
+            continue
+        coords = [tuple(c[:2]) for c in geometry.coords]
+        if math.dist(coords[0], points[-1]) > math.dist(coords[-1], points[-1]):
+            coords.reverse()  # make the shape run from u to v
+        points.extend(coords[1:-1])
+        points.append(end)
+    return points
 
 
 def tradeoff(df: pd.DataFrame, price_weight: float = 0.5) -> pd.DataFrame:
@@ -247,11 +300,15 @@ def tradeoff(df: pd.DataFrame, price_weight: float = 0.5) -> pd.DataFrame:
 def find_stations(graph, stations: pd.DataFrame, lon: float, lat: float,
                   max_dist_km: float = DEFAULT_MAX_DIST_KM,
                   fuel_classes: tuple[str, ...] | list[str] = DEFAULT_FUEL_CLASSES,
-                  price_weight: float = 0.5) -> pd.DataFrame:
+                  price_weight: float = 0.5, routes: bool = False) -> pd.DataFrame:
     """The stations within `max_dist_km` of (lon, lat) for the fuel classes, with the driving
-    distance (`drive_km`), time (`drive_min`) and `score`; best first. Empty if none."""
+    distance (`drive_km`), time (`drive_min`) and `score`; best first. Empty if none.
+
+    With `routes`, a `route` column: the (lon, lat) points of the fastest route, from the
+    start to the station (the first and last legs join them to the nearest roads).
+    """
     near = within_radius(stations[stations["fuel_class"].isin(fuel_classes)], lon, lat, max_dist_km)
-    columns = [*near.columns, "drive_km", "drive_min", "score"]
+    columns = [*near.columns, "drive_km", "drive_min", "score", *(["route"] if routes else [])]
     if near.empty:
         return pd.DataFrame(columns=columns)
     origin = nearest_nodes(graph, [lon], [lat])[0]
@@ -259,11 +316,15 @@ def find_stations(graph, stations: pd.DataFrame, lon: float, lat: float,
     if snap > MAX_SNAP_KM:
         log.warning("the start is %.1f km from the nearest road of the map", snap)
     nodes = nearest_nodes(graph, near["longitude"], near["latitude"])
-    metrics = drive_metrics(graph, origin, list(nodes), max_dist_km * DETOUR_LIMIT / SEARCH_SPEED_KMH * 3600)
+    metrics = drive_routes(graph, origin, list(nodes), max_dist_km * DETOUR_LIMIT / SEARCH_SPEED_KMH * 3600)
     near = near.assign(node=nodes)
     near["drive_km"] = near["node"].map(lambda n: metrics.get(n, (np.nan, np.nan))[0])
     near["drive_min"] = near["node"].map(lambda n: metrics.get(n, (np.nan, np.nan))[1])
-    near = near.dropna(subset=["drive_km"]).drop(columns="node")
+    near = near.dropna(subset=["drive_km"])
+    if routes:
+        near["route"] = [[(lon, lat), *route_coords(graph, metrics[r.node][2]), (r.longitude, r.latitude)]
+                         for r in near.itertuples()]
+    near = near.drop(columns="node")
     if near.empty:
         return pd.DataFrame(columns=columns)
     return tradeoff(near, price_weight).sort_values("score", ascending=False).reset_index(drop=True)
@@ -285,6 +346,8 @@ def _layout(fig: go.Figure, title: str, xtitle: str, ytitle: str) -> go.Figure:
 def stations_figure(stations: pd.DataFrame, positions: list[Position],
                     boundary: list[tuple[list[float], list[float]]] | None = None) -> go.Figure:
     """Scatter of the live stations (lon, lat) with a star for each tested position."""
+    import plotly.graph_objects as go
+
     fig = go.Figure()
     for lons, lats in boundary or []:
         fig.add_trace(go.Scatter(x=lons, y=lats, mode="lines", line={"color": "#b5b5b5", "width": 1},
@@ -312,6 +375,8 @@ def stations_figure(stations: pd.DataFrame, positions: list[Position],
 def position_figure(found: pd.DataFrame, label: str, max_dist_km: float = DEFAULT_MAX_DIST_KM) -> go.Figure:
     """Scatter for one position: x price, y driving distance, colour = fuel class,
     size = trade-off between the two (a bigger dot is a better compromise)."""
+    import plotly.graph_objects as go
+
     fig = go.Figure()
     for fuel, group in found.groupby("fuel_class"):
         size = 8 + 24 * group["score"].clip(0, 1)

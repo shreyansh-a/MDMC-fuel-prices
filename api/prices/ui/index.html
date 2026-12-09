@@ -57,7 +57,15 @@
           <option value="25">25 km</option>
           <option value="50">50 km</option>
         </select>
-        <button type="button" id="locate">Use my location</button>
+        <button type="button" id="locate" aria-pressed="false">Use my location</button>
+      </div>
+      <div class="row" id="prefer-options" hidden>
+        <label for="prefer">Best station</label>
+        <select id="prefer">
+          <option value="0.8">cheapest, even a bit farther</option>
+          <option value="0.5" selected>balance price and distance</option>
+          <option value="0.2">closest, even a bit dearer</option>
+        </select>
       </div>
       <p class="hint" id="area-hint">Move the map, then press <em>Search this area</em>.</p>
     </fieldset>
@@ -70,6 +78,7 @@
 
   <div id="message" role="status" aria-live="polite"></div>
   <section id="summary"></section>
+  <section id="optimal" hidden></section>
   <section id="station" hidden></section>
   <section id="results">
     <h2 id="list-title" hidden></h2>

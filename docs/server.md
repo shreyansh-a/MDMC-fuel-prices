@@ -5,8 +5,8 @@
 | Service | What it does |
 |---|---|
 | `db` | PostgreSQL 17 with PostGIS. The data lives in the `pgdata` volume. |
-| `worker` | [`src/server_worker.py`](../src/server_worker.py): loads the history on first start, then updates the database every day. The raw files, reports and status are in the `fuel_data` volume (`/app/data`). |
-| `api` | The [map](map.md) at `http://127.0.0.1:8000/` and the [API](api.md) at `http://127.0.0.1:8000/api/` (Django with gunicorn), reading the database as the read-only user `fuel_reader`. |
+| `worker` | [`src/server_worker.py`](../src/server_worker.py): loads the history on first start, then updates the database every day. The raw files, reports, status and road network are in the `fuel_data` volume (`/app/data`). |
+| `api` | The [map](map.md) at `http://127.0.0.1:8000/` and the [API](api.md) at `http://127.0.0.1:8000/api/` (Django with gunicorn), reading the database as the read-only user `fuel_reader`, and the road network of [`/api/optimal`](api.md#get-apioptimal) from the `fuel_data` volume (read only). |
 
 ## What the worker does
 
@@ -34,6 +34,8 @@
    `unhealthy` when no update has succeeded for 26 hours (always healthy while
    bootstrapping).
 
+4. **The road network**, once, in the background (see [below](#the-road-network)).
+
 Only one worker runs per schema (a PostgreSQL advisory lock). `docker stop`
 ends the worker after the step it is running (2 minutes of grace); an
 interrupted load is redone by the next update.
@@ -58,6 +60,7 @@ Settings, in `deploy/.env`:
 | `FUEL_PRICES_WAIT_MINUTES` | `90` | how long the daily update waits for yesterday's files |
 | `FUEL_PRICES_RETRY_MINUTES` | `60` | retry interval after a failed update |
 | `FUEL_PRICES_JOBS` | `2` | quarters downloaded and sanified at once on first start |
+| `FUEL_PRICES_ROAD_MAP` | `1` | `0`: the worker does not download the road network |
 | `FUEL_PRICES_API_PORT` | `8000` | API port, on 127.0.0.1 only |
 | `FUEL_PRICES_API_WORKERS` | `3` | gunicorn worker processes |
 | `FUEL_PRICES_API_ALLOWED_HOSTS` | `localhost 127.0.0.1` | host names the API answers to |
@@ -118,6 +121,27 @@ The API and the map are published on `127.0.0.1` only. To serve them on the
 internet, put a reverse proxy with HTTPS in front (nginx, Caddy), add the public
 host name to `FUEL_PRICES_API_ALLOWED_HOSTS`, and for more than light use set a
 tile provider of your own ([map.md](map.md#map-tiles)).
+
+### The road network
+
+[`/api/optimal`](api.md#get-apioptimal), the best stations by price and driving
+distance on the map, routes on the OpenStreetMap roads of Friuli Venezia Giulia:
+`/app/data/osm/fvg_drive.graphml` in the `fuel_data` volume (about 100 MB). The
+worker downloads it on its first start, in the background (about 10 minutes,
+from OpenStreetMap's Overpass service; the prices do not wait for it). A failed
+download is logged and retried on the next start. It is downloaded only for
+the FVG provinces. To download it, or refresh it, by hand:
+
+```
+docker compose -f deploy/compose.yaml run --rm worker python src/optimal_station.py download-map --force
+docker compose -f deploy/compose.yaml restart api
+```
+
+The API loads it when it starts (gunicorn `--preload`, about 10 s and 1 GB,
+shared by its workers). If the file appears while the API is running, each
+worker loads its own copy at its first route search: restart the `api` service
+once the worker logs `road network: ... ready` to share it again. Until then,
+`/api/optimal` answers 503 and the rest of the map works as before.
 
 ### Reset
 

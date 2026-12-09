@@ -13,6 +13,8 @@ every query in a read-only transaction. Variables:
   FUEL_PRICES_UI_TILE_URL        map tiles of the web page, a Leaflet URL template
                                  (default: OpenStreetMap, https://tile.openstreetmap.org/{z}/{x}/{y}.png)
   FUEL_PRICES_UI_TILE_ATTRIBUTION  credit shown on the map (default: OpenStreetMap's)
+  FUEL_PRICES_ROAD_GRAPH         road network of /api/optimal (default: data/osm/fvg_drive.graphml
+                                 of the repository, written by `python src/optimal_station.py download-map`)
 """
 
 import os
@@ -76,6 +78,7 @@ UI_TILE_URL = _env("UI_TILE_URL", "https://tile.openstreetmap.org/{z}/{x}/{y}.pn
 UI_TILE_ATTRIBUTION = _env(
     "UI_TILE_ATTRIBUTION",
     '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors')
+ROAD_GRAPH = _env("ROAD_GRAPH", str(BASE_DIR.parent / "data" / "osm" / "fvg_drive.graphml"))
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,

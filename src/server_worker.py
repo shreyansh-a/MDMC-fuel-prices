@@ -15,6 +15,12 @@ The long-running process of the server (deploy/compose.yaml, docs/server.md):
    catch-up failed. A failed update (or yesterday not published yet) is retried
    every --retry-minutes until the next scheduled one.
 
+In the background, on its first start, the worker also downloads the road network
+of Friuli Venezia Giulia (src/optimal_station.py download-map, about 10 minutes)
+that the API's /api/optimal routes on; a failure is logged and retried on the next
+start, and nothing else waits for it. Only for the FVG provinces; --no-road-map
+[FUEL_PRICES_ROAD_MAP=0] skips it.
+
 data/server_status.json records the phase, the last update and the last
 success; `health` exits 1 when no update has succeeded for --max-age-hours
 (the Docker HEALTHCHECK). A PostgreSQL advisory lock keeps two workers from
@@ -32,6 +38,7 @@ variables (in brackets):
   --retry-minutes N        [FUEL_PRICES_RETRY_MINUTES], default 60
   --jobs N                 quarters prepared at once by the bootstrap [FUEL_PRICES_JOBS], default 2
   --data-dir PATH          [FUEL_PRICES_DATA_DIR], default data/
+  --no-road-map            do not download the road network [FUEL_PRICES_ROAD_MAP=0]
 
 Usage:
     python src/server_worker.py run          # bootstrap if needed, then update daily (the server)
@@ -92,6 +99,7 @@ class Settings:
     poll_minutes: float = 5
     retry_minutes: float = 60
     jobs: int = 2
+    road_map: bool = True
 
     @property
     def flags_dir(self) -> Path:
@@ -304,6 +312,31 @@ def record(settings: Settings, result: UpdateResult) -> None:
                                            "; ".join(f"{k}: {v}" for k, v in result.steps.items()))
 
 
+def ensure_road_map(settings: Settings) -> bool:
+    """Download the FVG road network of /api/optimal unless it is there; True if it is now.
+
+    Never raises: the prices do not depend on it.
+    """
+    try:
+        import optimal_station
+
+        path = settings.data_dir / "osm" / optimal_station.GRAPH_PATH.name
+        if path.exists():
+            return True
+        if not settings.road_map:
+            return False
+        if settings.provinces != frozenset(FVG_PROVINCES):
+            log.info("road network: only for the FVG provinces, not downloaded")
+            return False
+        log.info("road network: downloading %s from OpenStreetMap (about 10 minutes)", path)
+        optimal_station.download_graph(path)
+        log.info("road network: %s ready; restart the api service to share it between its workers", path)
+        return True
+    except Exception:  # noqa: BLE001 - network, Overpass, disk: retried on the next start
+        log.exception("road network: download failed, retried on the next start")
+        return False
+
+
 # ---------------------------------------------------------------- commands
 
 
@@ -322,6 +355,7 @@ def run(settings: Settings) -> None:
     write_status(settings.data_dir, phase="starting", phase_since=_stamp(), worker_started=_stamp())
     wait_for_db(settings)
     lock = acquire_lock(settings)
+    threading.Thread(target=ensure_road_map, args=(settings,), name="road-map", daemon=True).start()
     try:
         try:
             bootstrap(settings)
@@ -377,12 +411,15 @@ def settings_from_args(argv: list[str] | None = None) -> tuple[str, Settings, ar
     parser.add_argument("--max-age-hours", type=float, default=26,
                         help="health: longest time without a successful update")
     parser.add_argument("--wait", action="store_true", help="update: wait for yesterday's files")
+    parser.add_argument("--no-road-map", dest="road_map", action="store_false",
+                        default=_env("ROAD_MAP", "1") != "0",
+                        help="run: do not download the road network of /api/optimal")
     args = parser.parse_args(argv)
     codes = [p.strip().upper() for p in args.provinces]
     provinces = None if codes == ["ALL"] else frozenset(codes)
     settings = Settings(args.db, args.schema or schema_name(provinces), provinces, args.data_dir,
                         args.history_from, args.daily_at, args.wait_minutes,
-                        retry_minutes=args.retry_minutes, jobs=args.jobs)
+                        retry_minutes=args.retry_minutes, jobs=args.jobs, road_map=args.road_map)
     return args.command, settings, args
 
 

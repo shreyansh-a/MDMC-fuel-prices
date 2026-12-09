@@ -43,6 +43,8 @@ services:
       FUEL_PRICES_RETRY_MINUTES: ${FUEL_PRICES_RETRY_MINUTES:-60}
       FUEL_PRICES_JOBS: ${FUEL_PRICES_JOBS:-2}
       FUEL_PRICES_DATA_DIR: /app/data
+      # downloads the road network of /api/optimal on the first start (0: do not)
+      FUEL_PRICES_ROAD_MAP: ${FUEL_PRICES_ROAD_MAP:-1}
     volumes:
       - fuel_data:/app/data
     depends_on:
@@ -55,8 +57,10 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
-    command: ["gunicorn", "--chdir", "api", "fuelapi.wsgi", "--bind", "0.0.0.0:8000",
-              "--workers", "${FUEL_PRICES_API_WORKERS:-3}", "--access-logfile", "-"]
+    # --preload: the road network of /api/optimal (about 1 GB) is loaded once and shared
+    # by the workers; the first route search can take a few seconds on a slow disk
+    command: ["gunicorn", "--chdir", "api", "fuelapi.wsgi", "--bind", "0.0.0.0:8000", "--preload",
+              "--workers", "${FUEL_PRICES_API_WORKERS:-3}", "--timeout", "60", "--access-logfile", "-"]
     environment:
       FUEL_PRICES_API_DATABASE_URL: postgresql://fuel_reader@db:5432/fuel_prices
       PGPASSWORD: ${FUEL_PRICES_READER_PASSWORD}
@@ -65,6 +69,10 @@ services:
       FUEL_PRICES_API_SECRET_KEY: ${FUEL_PRICES_API_SECRET_KEY:-}
       FUEL_PRICES_UI_TILE_URL: ${FUEL_PRICES_UI_TILE_URL:-}
       FUEL_PRICES_UI_TILE_ATTRIBUTION: ${FUEL_PRICES_UI_TILE_ATTRIBUTION:-}
+      FUEL_PRICES_ROAD_GRAPH: /app/data/osm/fvg_drive.graphml
+    volumes:
+      # the worker's data: only the road network (data/osm/) is read
+      - fuel_data:/app/data:ro
     ports:
       - "127.0.0.1:${FUEL_PRICES_API_PORT:-8000}:8000"
     healthcheck:
@@ -72,7 +80,7 @@ services:
              "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5)"]
       interval: 1m
       timeout: 10s
-      start_period: 20s
+      start_period: 2m
     depends_on:
       db:
         condition: service_healthy

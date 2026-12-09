@@ -175,6 +175,43 @@ def test_find_stations_end_to_end() -> None:
     assert none.empty and "drive_km" in none.columns
 
 
+def test_nearest_nodes_is_the_closest_node() -> None:
+    g = grid()
+    lons, lats = [LON0 + 0.034, LON0 + 0.151, LON0 - 1.0], [LAT0 + 0.071, LAT0 + 0.149, LAT0]
+    found = op.nearest_nodes(g, lons, lats)
+    for node, lon, lat in zip(found, lons, lats, strict=True):
+        best = min(g.nodes, key=lambda n: geodesic((lat, lon), (g.nodes[n]["y"], g.nodes[n]["x"])).m)
+        assert node == best
+
+
+def test_find_stations_routes_follow_the_roads() -> None:
+    g = grid()
+    s = stations([("diesel", 1.80, 0, 3), ("diesel", 1.75, 2, 2)])
+    found = op.find_stations(g, s, *CENTRE, max_dist_km=8.0, routes=True)
+    for r in found.itertuples():
+        route = r.route
+        assert route[0] == CENTRE and route[-1] == (r.longitude, r.latitude)
+        road = sum(geodesic((a[1], a[0]), (b[1], b[0])).km for a, b in zip(route[1:-2], route[2:-1], strict=False))
+        assert road == pytest.approx(r.drive_km, rel=1e-3)  # the line between the nodes is the route measured
+        for a, b in zip(route[1:-2], route[2:-1], strict=False):  # grid roads: one coordinate changes at a time
+            assert a[0] == pytest.approx(b[0]) or a[1] == pytest.approx(b[1])
+    assert "route" not in op.find_stations(g, s, *CENTRE).columns
+    assert "route" in op.find_stations(g, s, *CENTRE, max_dist_km=0.1, routes=True).columns
+
+
+def test_route_coords_uses_the_edge_shape_in_the_direction_of_travel() -> None:
+    from shapely.geometry import LineString
+
+    g = nx.MultiDiGraph(crs="epsg:4326")
+    g.add_node(1, x=13.0, y=46.0)
+    g.add_node(2, x=13.01, y=46.0)
+    bend = LineString([(13.01, 46.0), (13.005, 46.004), (13.0, 46.0)])  # stored from 2 to 1
+    g.add_edge(1, 2, length=900.0, travel_time=60.0, geometry=bend)
+    g.add_edge(1, 2, length=2000.0, travel_time=500.0)  # a slower parallel road, not taken
+    assert op.route_coords(g, [1, 2]) == [(13.0, 46.0), (13.005, 46.004), (13.01, 46.0)]
+    assert op.route_coords(g, []) == []
+
+
 # ---------------------------------------------------------------- figures
 
 def test_figures_and_report() -> None:

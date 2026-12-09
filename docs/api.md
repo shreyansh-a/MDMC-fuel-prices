@@ -10,7 +10,8 @@ details, quality flags and price history of each station. Code in
 - [Conventions](#conventions)
 - Endpoints: [`health`](#get-apihealth) · [`dates`](#get-apidates) ·
   [`fuels`](#get-apifuels) · [`prices`](#get-apiprices) ·
-  [`stations/<id>`](#get-apistationsid) · [`stations/<id>/prices`](#get-apistationsidprices)
+  [`stations/<id>`](#get-apistationsid) · [`stations/<id>/prices`](#get-apistationsidprices) ·
+  [`optimal`](#get-apioptimal)
 - [Ratings and quality flags](#ratings-and-quality-flags)
 - [Errors](#errors)
 - [Implementation](#implementation) · [Run it locally](#run-it-locally) · [Tests](#tests)
@@ -26,6 +27,7 @@ curl "http://127.0.0.1:8000/api/prices?fuel=E5&service=self"                    
 curl "http://127.0.0.1:8000/api/prices?date=2026-07-15&fuel=diesel&lat=45.6495&lon=13.7768&radius_km=5"
 curl http://127.0.0.1:8000/api/stations/46821
 curl "http://127.0.0.1:8000/api/stations/46821/prices?fuel=B7&service=self"
+curl "http://127.0.0.1:8000/api/optimal?lat=46.0637&lon=13.2346&radius_km=5&fuel=diesel&service=self"
 ```
 
 The server publishes the API on `127.0.0.1:8000` only; see
@@ -264,6 +266,70 @@ GET /api/stations/46821/prices?fuel=B7&service=self&from=2026-07-13&to=2026-07-1
 One entry per day, fuel name and service mode with a price, ordered by date.
 Days without data are absent, not `null`. Suspect prices are included.
 
+## `GET /api/optimal`
+
+Around a point, the stations worth driving to: those within `radius_km` in a
+straight line that can be reached by road, ranked by a trade-off between price
+and driving distance, the best with their route. It runs
+[`src/optimal_station.py`](../src/optimal_station.py) on the prices of the
+database; the [map](map.md#best-by-price-and-distance) calls it whenever the
+centre of an "around a point" search changes.
+
+| Parameter | Default | |
+|---|---|---|
+| `lat`, `lon` | (required) | the start |
+| `radius_km` | `5` | more than 0, at most 25 (the route search grows with it) |
+| `date`, `fuel`, `service`, `reliable` | | as in `/api/prices` |
+| `price_weight` | `0.5` | 0–1: the weight of the price in the score; `1` ranks by price only, `0` by driving distance only |
+| `routes` | `5` | how many of the best stations get their route (0–100); the others have `route: null` |
+
+How it ranks: the start and each station are joined to the nearest road of the
+OpenStreetMap network; the fastest route (by travel time, with the speed limits
+of the map) gives `drive_km` and `drive_min`. `score` is
+`1 − (price_weight × price rank + (1 − price_weight) × distance rank)`, both ranks
+scaled 0–1 among the stations found (the price within its fuel class), so 1 is
+the cheapest and nearest. A station is ranked once per fuel class, with its
+cheapest price for the `fuel` and `service` asked; suspect prices are left out.
+The route starts at `lat`, `lon` and ends at the station: its first and last legs
+are the straight lines to the nearest roads.
+
+```
+GET /api/optimal?lat=46.0637&lon=13.2346&radius_km=2&fuel=diesel&service=self&routes=1
+```
+
+```json
+{
+  "date": "2026-12-08",
+  "origin": {"type": "Point", "coordinates": [13.2346, 46.0637]},
+  "radius_km": 2.0, "price_weight": 0.5,
+  "filters": {"fuel": ["B7", "XTL"], "service": "self", "reliable": false},
+  "count": 18, "best": 15815,
+  "stations": [
+    {"station_id": 15815, "brand": "Api-Ip", "station_name": "Covacich snc",
+     "address": "Via Marsala 29 33100", "municipality": "UDINE", "province": "UD",
+     "rating": {"flag": "both", "untrustworthy": true},
+     "fuel": "Gasolio Oro Diesel", "standard": "B7", "class": "diesel", "self_service": true,
+     "price": 1.597, "reported_at": "2025-05-14T07:23:23",
+     "straight_km": 1.31, "drive_km": 1.49, "drive_min": 2.0, "score": 0.897,
+     "geometry": {"type": "Point", "coordinates": [13.238290697336197, 46.05218858798084]},
+     "route": {"type": "LineString",
+               "coordinates": [[13.2346, 46.0637], [13.232124, 46.063918], "...", [13.238291, 46.052189]]}},
+    {"station_id": 61588, "brand": "Agip Eni", "station_name": "ENI 04220 - UDINE VIALE DUODO",
+     "price": 2.16, "straight_km": 0.86, "drive_km": 1.08, "drive_min": 1.6, "score": 0.532,
+     "route": null, "...": "..."}
+  ]
+}
+```
+
+The best station here is rated untrustworthy and its price was last reported
+a year and a half before: add `reliable=true` to leave such stations out.
+
+**The road network** is `data/osm/fvg_drive.graphml` (Friuli Venezia Giulia
+only), downloaded once by `python src/optimal_station.py download-map` or, on the
+server, by the worker on its first start ([server.md](server.md#the-road-network)).
+Each API process loads it once (about 10 s and 1 GB); a search then takes
+0.3–1 s. Until the file is there the endpoint answers 503.
+
 ## Ratings and quality flags
 
 **Station rating.** Each finished quarter, every station is checked
@@ -304,6 +370,7 @@ Every error is JSON with an `error` message.
 | | the station is unknown | `{"error": "no station 999999999"}` |
 | 405 | a method other than `GET` | |
 | 503 | the database is unreachable | `{"error": "database unavailable"}` |
+| | `/api/optimal`: the road network is not downloaded yet | `{"error": "the road network is not available yet (fvg_drive.graphml): run ..."}` |
 
 ## Implementation
 
@@ -313,6 +380,7 @@ Every error is JSON with an `error` message.
 | [`api/prices/views.py`](../api/prices/views.py) | endpoints, parameter checks, errors |
 | [`api/prices/queries.py`](../api/prices/queries.py) | SQL: the map query, a station's day, its history |
 | [`api/prices/models.py`](../api/prices/models.py) | unmanaged models of the single-key tables |
+| [`api/prices/routing.py`](../api/prices/routing.py) | `/api/optimal`: the road network, loaded once per process, and the call to [`src/optimal_station.py`](../src/optimal_station.py) |
 | [`deploy/db-init/10-reader-role.sh`](../deploy/db-init/10-reader-role.sh) | the read-only database user |
 | [`api/prices/ui.py`](../api/prices/ui.py), [`api/prices/ui/`](../api/prices/ui/) | the [map page](map.md) |
 
@@ -338,6 +406,7 @@ Every error is JSON with an `error` message.
 | `FUEL_PRICES_API_SECRET_KEY` | random per process | Django secret key (nothing is signed) |
 | `FUEL_PRICES_API_DEBUG` | off | `1` for Django's debug pages; never in production |
 | `FUEL_PRICES_UI_TILE_URL`, `FUEL_PRICES_UI_TILE_ATTRIBUTION` | OpenStreetMap | map tiles of the [map page](map.md#map-tiles) |
+| `FUEL_PRICES_ROAD_GRAPH` | `data/osm/fvg_drive.graphml` of the repository | road network of `/api/optimal` |
 
 ## Run it locally
 
@@ -349,14 +418,18 @@ pip install -r deploy/requirements-server.txt
 FUEL_PRICES_API_DATABASE_URL=postgresql:///fuel_prices python api/manage.py runserver
 ```
 
-The map is then at http://127.0.0.1:8000/.
+The map is then at http://127.0.0.1:8000/. For `/api/optimal`, download the
+road network first (`python src/optimal_station.py download-map`, once); the
+development server loads it at the first route search.
 
 ## Tests
 
 [`tests/test_api.py`](../tests/test_api.py) builds
 [`db_sample.tsv`](db_sample.tsv) into a scratch schema and checks every
 endpoint, every filter, the errors, the ratings, the hidden suspect prices,
-the models against the YAML, and that the connection cannot write:
+the models against the YAML, and that the connection cannot write. `/api/optimal`
+is checked on a grid of roads around a station of the sample (ranking, routes from
+the start to each station, the placeholder left out, the 503 without a road network):
 
 ```
 FUEL_PRICES_TEST_DATABASE_URL=postgresql:///fuel_test python -m pytest tests/test_api.py -v

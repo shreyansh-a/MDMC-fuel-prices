@@ -17,6 +17,8 @@ On the server it is served by the `api` service at **http://127.0.0.1:8000/**
 | **Service** | self-service, attended or both |
 | **Area: Map view** | at first, every station of the database, and the map fits them; after moving the map, **Search this area** searches what is on screen |
 | **Area: Around a point** | click the map (or **Use my location**) to search a circle of the chosen radius; the list then shows each station's distance |
+| **Use my location** | follows the browser's location: the search moves with you, again every time you have moved 200 m. **Stop following**, a click on the map or **Map view** ends it |
+| **Best station** | around a point, what the [best stations](#best-by-price-and-distance) favour: the cheapest, the closest, or a balance of the two |
 | **Only reliable stations** | leaves out the stations rated untrustworthy |
 | **Include suspect prices** | shows prices outside 0.40–5.00 € and placeholders (8.888...), normally hidden |
 
@@ -28,6 +30,22 @@ rated untrustworthy in the quarter before ([ratings](api.md#ratings-and-quality-
 Grey dots have only suspect prices.
 
 **The list** shows the 100 cheapest stations of the search; click one to see it.
+
+### Best by price and distance
+
+Around a point, every time the centre changes (a click on the map, a link, the
+radius, or your location as it moves) and every time the fuel, service, day or
+reliable filter changes, the page asks [`/api/optimal`](api.md#get-apioptimal)
+for the stations worth driving to, and shows above the list the five best by
+a trade-off of price and driving distance, with the distance and time by road.
+
+**On the map** the route to the best station is drawn in purple, highlighted
+with a white edge, on top of the faint routes to the other four; the black dot
+is the start. Click one of the five (in the box or on the map) to see its route
+highlighted instead; its details open below. Closing the station goes back to
+the best route. Routes are found within 25 km: with a larger radius the box
+asks for a smaller one. A ⚠ marks a station rated untrustworthy: tick
+**Only reliable stations** to leave them out.
 
 **A station** shows:
 
@@ -55,6 +73,7 @@ http://127.0.0.1:8000/#date=2026-07-15&fuel=diesel&service=self&at=45.6495,13.77
 | `bbox=min_lon,min_lat,max_lon,max_lat` | a map-view search |
 | `at=lat,lon,km` | a search around a point |
 | `station` | the station open |
+| `prefer` | the **Best station** choice: `0.8` cheapest, `0.2` closest (absent: balanced) |
 
 ## How it is built
 
@@ -71,8 +90,10 @@ http://127.0.0.1:8000/#date=2026-07-15&fuel=diesel&service=self&at=45.6495,13.77
   page works without a CDN. Django serves the few files of `api/prices/ui/` under
   `/ui/` itself; no `collectstatic` or web server is needed.
 - **Only the API.** The page reads [`/api/dates`](api.md#get-apidates),
-  [`/api/fuels`](api.md#get-apifuels), [`/api/prices`](api.md#get-apiprices) and the
-  two [station](api.md#get-apistationsid) endpoints, and nothing else.
+  [`/api/fuels`](api.md#get-apifuels), [`/api/prices`](api.md#get-apiprices),
+  [`/api/optimal`](api.md#get-apioptimal) and the two
+  [station](api.md#get-apistationsid) endpoints, and nothing else. The routes come
+  from the API, so no routing service is called from the browser.
 - **Many stations.** The dots are drawn on a canvas, which copes with many
   thousands of points better than one element per station. Tested with the FVG
   test run (about 400 stations a search); with all of Italy (`ALL`), the first
@@ -103,4 +124,8 @@ Referrer-Policy, that every file it links is served, and that nothing outside
 `api/prices/ui/` is. The page itself was checked in headless Chromium against
 the test run: the default view, a circle search, a station from a link, a day
 that is not loaded, the day buttons, a click on the map, **Search this area**,
-and a phone-sized screen, with no errors in the browser console.
+and a phone-sized screen, with no errors in the browser console. The best
+stations were checked the same way against the FVG database and road network:
+from a link, choosing another of the five, a click on the map, a followed
+location moving 1 km (a new search) and 45 m (none), a radius over 25 km, and
+back to **Map view**.

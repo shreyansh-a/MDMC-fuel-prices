@@ -115,6 +115,34 @@ button:disabled { opacity: .45; cursor: default; }
 #list .sub { color: var(--muted); font-size: 12px; }
 .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: 0; }
 
+#optimal { border-left: 3px solid #7b2cbf; padding-left: 10px; margin: 12px 0; }
+#optimal h2 { margin-top: 0; }
+#optimal p { margin: 4px 0; }
+.optimal-list { list-style: none; margin: 6px 0 0; padding: 0; }
+.optimal-list li { border-top: 1px solid var(--line); }
+.optimal-list button {
+  display: grid;
+  grid-template-columns: 62px 1fr;
+  gap: 0 8px;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  padding: 6px 2px;
+}
+.optimal-list button:hover, .optimal-list li.selected button { background: #f3ecfa; }
+.optimal-list li.selected .price { color: #7b2cbf; }
+.optimal-list .price { font-weight: 700; font-variant-numeric: tabular-nums; grid-row: span 2; }
+.optimal-list .sub { color: var(--muted); font-size: 12px; }
+.badge {
+  display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 8px;
+  background: #7b2cbf; color: #fff; font-size: 11px; font-weight: 600;
+}
+#prefer-options { margin-top: 8px; }
+#prefer-options label { font-weight: normal; white-space: nowrap; }
+#prefer { flex: 1; min-width: 0; }
+
 #station { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 12px 0; }
 #station .head { display: flex; justify-content: space-between; align-items: start; gap: 8px; }
 #station h2 { margin: 0; }

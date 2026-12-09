@@ -259,3 +259,87 @@ def test_tile_origin(url: str, origin: str) -> None:
     from prices import ui
 
     assert ui.tile_origin(url) == origin
+
+
+# ---------------------------------------------------------------- /api/optimal
+
+
+@pytest.fixture
+def road_grid(db: dict, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[float, float]]:
+    """A 41 x 41 grid of roads (0.005 degrees apart) centred on a station of the sample, used as
+    the road network; yields the centre (lat, lon)."""
+    import networkx as nx
+    from geopy.distance import geodesic
+    from prices import routing
+
+    lat, lon = db["conn"].execute(
+        "SELECT sv.latitude, sv.longitude FROM station_day sd JOIN station_version sv USING (station_version_id) "
+        "WHERE sd.extraction_date = %s AND sv.latitude IS NOT NULL ORDER BY sd.station_id LIMIT 1",
+        (LAST,)).fetchone()
+    lat, lon, n, step = float(lat), float(lon), 41, 0.005
+    g = nx.MultiDiGraph(crs="epsg:4326")
+    for i in range(n):
+        for j in range(n):
+            g.add_node(i * n + j, x=lon + (i - n // 2) * step, y=lat + (j - n // 2) * step)
+    for a in list(g.nodes):
+        for b in (a + n, a + 1):
+            if b in g.nodes and not (b == a + 1 and b % n == 0):
+                metres = geodesic((g.nodes[a]["y"], g.nodes[a]["x"]), (g.nodes[b]["y"], g.nodes[b]["x"])).m
+                g.add_edge(a, b, length=metres, travel_time=metres / (50 / 3.6))
+                g.add_edge(b, a, length=metres, travel_time=metres / (50 / 3.6))
+    monkeypatch.setattr(routing, "_graph", g)
+    yield lat, lon
+
+
+def test_optimal_stations_and_routes(db: dict, client: Client, road_grid: tuple[float, float]) -> None:
+    lat, lon = road_grid
+    data = _get(client, "/api/optimal", lat=lat + 0.01, lon=lon, radius_km=5, fuel="diesel", service="self")
+    assert data["date"] == LAST and data["count"] == len(data["stations"]) > 0
+    assert data["best"] == data["stations"][0]["station_id"]
+    assert data["origin"]["coordinates"] == [lon, lat + 0.01]
+    scores = [s["score"] for s in data["stations"]]
+    assert scores == sorted(scores, reverse=True)
+    assert [s["route"] is not None for s in data["stations"]] == [i < 5 for i in range(data["count"])]
+    every = _get(client, "/api/optimal", lat=lat + 0.01, lon=lon, radius_km=5, fuel="diesel", service="self",
+                 routes=100)
+    for s in every["stations"]:
+        assert s["class"] == "diesel" and s["self_service"] and s["straight_km"] <= 5
+        assert s["drive_km"] >= s["straight_km"] - 0.5 and s["drive_min"] > 0
+        route = s["route"]["coordinates"]
+        assert route[0] == [round(lon, 6), round(lat + 0.01, 6)]
+        assert route[-1] == [round(c, 6) for c in s["geometry"]["coordinates"]]
+    ids = [s["station_id"] for s in data["stations"]]
+    assert len(ids) == len(set(ids))  # one fuel class: one row per station
+    near = _get(client, "/api/prices", lat=lat + 0.01, lon=lon, radius_km=5, fuel="diesel", service="self")
+    assert set(ids) <= {f["id"] for f in near["features"]}
+    by_distance = _get(client, "/api/optimal", lat=lat + 0.01, lon=lon, radius_km=5, fuel="diesel",
+                       service="self", price_weight=0)
+    km = [s["drive_km"] for s in by_distance["stations"]]
+    assert km == sorted(km)
+
+
+def test_optimal_leaves_out_the_placeholder(db: dict, client: Client, road_grid: tuple[float, float]) -> None:
+    lat, lon = road_grid
+    data = _get(client, "/api/optimal", lat=lat, lon=lon, radius_km=25)
+    assert all(s["price"] < 9 for s in data["stations"])
+
+
+@pytest.mark.parametrize("params", [
+    {}, {"lat": "45.6"}, {"lat": "45.6", "lon": "13.7", "radius_km": "30"},
+    {"lat": "45.6", "lon": "13.7", "radius_km": "0"}, {"lat": "45.6", "lon": "13.7", "price_weight": "2"},
+    {"lat": "95", "lon": "13.7"}, {"lat": "45.6", "lon": "13.7", "routes": "2.5"},
+    {"lat": "45.6", "lon": "13.7", "routes": "101"},
+])
+def test_optimal_bad_parameters(db: dict, client: Client, params: dict) -> None:
+    assert "error" in _get(client, "/api/optimal", 400, **params)
+
+
+def test_optimal_without_road_network(db: dict, client: Client, monkeypatch: pytest.MonkeyPatch,
+                                      tmp_path: Path) -> None:
+    from django.test import override_settings
+    from prices import routing
+
+    monkeypatch.setattr(routing, "_graph", None)
+    with override_settings(ROAD_GRAPH=str(tmp_path / "missing.graphml")):
+        data = _get(client, "/api/optimal", 503, lat=45.65, lon=13.77)
+    assert "road network" in data["error"]

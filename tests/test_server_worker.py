@@ -134,11 +134,49 @@ def test_run_loop_retries_then_stops(tmp_path: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(sw, "bootstrap", lambda settings: False)
     monkeypatch.setattr(sw, "update", fake_update)
     monkeypatch.setattr(sw.signal, "signal", lambda *a: None)
+    road = []
+    monkeypatch.setattr(sw, "ensure_road_map", road.append)
     sw.run(_settings(tmp_path, retry_minutes=0.001))
     assert calls == [False, False, "unlocked"]  # the start and the retry do not wait for MIMIT
+    assert len(road) == 1  # the road network is checked once, in the background
     status = sw.read_status(tmp_path)
     assert status["phase"] == "stopped" and status["last_update"]["ok"] is False
     assert "last_success" not in status and "next_update" in status
+
+
+def test_ensure_road_map(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Downloaded once, only for FVG and when allowed; a failure is logged, never raised."""
+    import optimal_station
+
+    downloads = []
+
+    def fake_download(path: Path) -> None:
+        downloads.append(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("graph")
+
+    monkeypatch.setattr(optimal_station, "download_graph", fake_download)
+    assert not sw.ensure_road_map(_settings(tmp_path, road_map=False))
+    assert not sw.ensure_road_map(sw.Settings(None, "s", frozenset({"RM"}), tmp_path))
+    assert not downloads
+    assert sw.ensure_road_map(_settings(tmp_path))
+    assert downloads == [tmp_path / "osm" / "fvg_drive.graphml"]
+    assert sw.ensure_road_map(_settings(tmp_path, road_map=False))  # already there
+    assert len(downloads) == 1
+
+    def broken(path: Path) -> None:
+        raise OSError("Overpass is down")
+
+    monkeypatch.setattr(optimal_station, "download_graph", broken)
+    assert not sw.ensure_road_map(_settings(tmp_path / "other"))
+
+
+def test_road_map_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("FUEL_PRICES_ROAD_MAP", raising=False)
+    assert sw.settings_from_args(["run"])[1].road_map
+    assert not sw.settings_from_args(["run", "--no-road-map"])[1].road_map
+    monkeypatch.setenv("FUEL_PRICES_ROAD_MAP", "0")
+    assert not sw.settings_from_args(["run"])[1].road_map
 
 
 def test_bootstrap(tmp_path: Path, pg, monkeypatch: pytest.MonkeyPatch) -> None:
