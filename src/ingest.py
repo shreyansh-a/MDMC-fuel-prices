@@ -118,6 +118,12 @@ def _read_station_ids(anagrafica: Path) -> set[str]:
     return ids
 
 
+def province_suffix(provinces) -> tuple[set[str], str]:
+    """Return (province codes, file name suffix such as '-GO_PN_TS_UD'); empty without provinces."""
+    prov_set = {p.strip().upper() for p in provinces} if provinces else set()
+    return prov_set, "-" + "_".join(sorted(prov_set)) if prov_set else ""
+
+
 def today_rome() -> dt.date:
     return dt.datetime.now(ROME).date()
 
@@ -206,11 +212,7 @@ def download(
         if dataset not in DATASETS:
             raise ValueError(f"Unknown dataset {dataset!r}; choose from {DATASETS}")
 
-    suffix = ""
-    prov_set: set[str] = set()
-    if provinces:
-        prov_set = {p.strip().upper() for p in provinces}
-        suffix = "-" + "_".join(sorted(prov_set))
+    prov_set, suffix = province_suffix(provinces)
 
     def name(dataset: str, day: dt.date) -> Path:
         return data_dir / f"{dataset}-{day:%Y%m%d}{suffix}.csv"
@@ -301,8 +303,7 @@ def download_quarter(
     for dataset in datasets:
         if dataset not in DATASETS:
             raise ValueError(f"Unknown dataset {dataset!r}; choose from {DATASETS}")
-    prov_set = {p.strip().upper() for p in provinces} if provinces else set()
-    suffix = "-" + "_".join(sorted(prov_set)) if prov_set else ""
+    prov_set, suffix = province_suffix(provinces)
     start = dt.date(year, 3 * quarter - 2, 1)
     end = dt.date(year + quarter // 4, 3 * quarter % 12 + 1, 1)
     days = [start + dt.timedelta(n) for n in range((end - start).days)]
@@ -359,7 +360,7 @@ def download_quarter(
     return sorted(saved)
 
 
-def _parse_quarter(text: str) -> tuple[int, int]:
+def parse_quarter(text: str) -> tuple[int, int]:
     m = re.fullmatch(r"(\d{4})-?Q([1-4])", text.strip().upper())
     if not m:
         raise argparse.ArgumentTypeError(f"expected YYYYQN, e.g. 2026Q3, not {text!r}")
@@ -371,7 +372,7 @@ def main() -> None:
     when = parser.add_mutually_exclusive_group()
     when.add_argument("--date", type=dt.date.fromisoformat, default=None,
                       help="extraction date YYYY-MM-DD (default: the latest published files)")
-    when.add_argument("--quarter", type=_parse_quarter, default=None, metavar="YYYYQN",
+    when.add_argument("--quarter", type=parse_quarter, default=None, metavar="YYYYQN",
                       help="every day of a finished quarter, e.g. 2026Q3 (one pass per archive)")
     parser.add_argument("--datasets", nargs="+", choices=DATASETS, default=list(DATASETS))
     parser.add_argument("--data-dir", type=Path, default=DATA_DIR)

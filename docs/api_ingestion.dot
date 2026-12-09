@@ -1,0 +1,86 @@
+// How the MIMIT fuel price data gets in, as one 16:9 slide (top to bottom, one band per stage).
+// Render (exact 1920x1080):
+//   dot -Tpng -Gdpi=150 docs/api_ingestion.dot | convert png:- -background white -gravity center -extent 1920x1080 docs/api_ingestion.png
+// (the PNG is gitignored; this source is tracked)
+
+digraph ingestion {
+  rankdir=TB;
+  size="12.8,7.2!";
+  pad=0.15;
+  nodesep=0.55;
+  ranksep=0.62;
+  fontname="Helvetica";
+  labelloc=t;
+  fontsize=40;
+  label=<<b>How fuel prices get in</b>>;
+
+  node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=21,
+        margin="0.22,0.12", penwidth=2.2];
+  edge [fontname="Helvetica", fontsize=21, fontcolor="#555555", color="#3A3A3A", penwidth=2.6,
+        arrowsize=1.1];
+
+  // stage labels, far left
+  node [shape=plaintext, style="", fontsize=24, fontcolor="#8A8A8A", margin="0.05,0.05"];
+  s1 [label=<<b>1  SOURCES</b>>];
+  s2 [label=<<b>2  DOWNLOAD</b>>];
+  s3 [label=<<b>3  STORE</b>>];
+  s4 [label=<<b>4  CLEAN</b>>];
+  s5 [label=<<b>5  USE</b>>];
+  s1 -> s2 -> s3 -> s4 -> s5 [style=invis];
+
+  // 1. sources
+  node [shape=box, style="rounded,filled", fontcolor="#000000", fontsize=21, margin="0.22,0.12",
+        fillcolor="#DCEBFA", color="#5B8FC9"];
+  live [label=<<font point-size="26"><b>Daily file</b></font><br/>today's prices, out ~08:45>];
+  arch [label=<<font point-size="26"><b>Quarterly archive</b></font><br/>full history since 2015>];
+  corr [label=<<font point-size="26"><b>Corrections</b></font><br/>fixed files (zip)>];
+
+  // 2. download
+  node [fillcolor="#DDF2DD", color="#4C9F4C"];
+  fetch [label=<<font point-size="26"><b>Fetch, check, save</b></font><br/>
+      <font point-size="19" color="#444444">retries 4x (2 to 16 s), timeout 120 s<br/>
+      checks the date line and 100+ rows<br/>
+      never overwrites, writes a log, exit code 0 / 1<br/>
+      --wait keeps polling until the file is out</font>>];
+  node [fillcolor="#FCE9D2", color="#D9953F"];
+  chunks [label=<<font point-size="26"><b>Fetch in chunks</b></font><br/>
+      <font point-size="19" color="#444444">4 MiB pieces<br/>retries 6x (30 to 150 s)</font>>];
+
+  // 3. store
+  node [shape=folder, fillcolor="#EEEEEE", color="#808080"];
+  raw [label=<<font point-size="26"><b>data/raw/</b></font><br/>
+      <font point-size="19" color="#444444">files kept exactly as downloaded</font>>];
+
+  // 4. clean
+  node [shape=box, fillcolor="#FFFFFF", color="#3A3A3A"];
+  qc [label=<<font point-size="26"><b>Check and clean</b></font><br/>
+      <font point-size="19" color="#444444">fuel names, station flags<br/>
+      unknown fuel name: warning + report file</font>>];
+
+  // 5. use: the phased-out part is faded (alpha), the target is solid
+  tsv [style="rounded,filled,dashed", fillcolor="#FFD9D966", color="#B0505066", fontcolor="#00000055",
+       label=<<font point-size="26"><b>.tsv tables</b></font><br/>being phased out>];
+  db [shape=cylinder, style="filled", fillcolor="#E0DBFA", color="#7A68D0",
+      label=<<font point-size="26"><b>Relational database</b></font><br/>
+      <font point-size="19" color="#444444">loader still to write</font>>];
+
+  { rank=same; s1; live; arch; corr; }
+  { rank=same; s2; fetch; chunks; }
+  { rank=same; s3; raw; }
+  { rank=same; s4; qc; }
+  { rank=same; s5; tsv; db; }
+  s1 -> live -> arch -> corr [style=invis];
+  s2 -> fetch -> chunks [style=invis];
+  s3 -> raw [style=invis];
+  s4 -> qc [style=invis];
+  s5 -> tsv -> db [style=invis];
+
+  live -> fetch [label=" every day"];
+  arch -> chunks [label=" history"];
+  corr -> chunks;
+  fetch -> raw;
+  chunks -> raw;
+  raw -> qc;
+  qc -> db;
+  qc -> tsv [color="#3A3A3A44", style=dashed, penwidth=2.2];
+}
