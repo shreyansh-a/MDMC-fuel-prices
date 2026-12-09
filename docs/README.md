@@ -2,20 +2,24 @@
 
 The pipeline turns MIMIT's daily open data on Italian fuel prices into a
 cleaned PostgreSQL database. A worker keeps the database up to date, and a
-read-only API and a map page serve it. It all runs in Docker
-([server.md](server.md)).
+read-only API and a map page serve it. Around any point, the map also
+finds the best stations to drive to, by price and road distance. It all runs
+in Docker ([server.md](server.md)).
 
 ```
 MIMIT website ──► fetch / ingest ──► clean one day ──► add station ratings ──► PostgreSQL ──► API ──► map
  (daily files +    (raw files,        (quality flags,    (from the previous      (one schema    (JSON)   (Leaflet)
-  quarterly         unchanged)         fuel standards,    quarter)                per scope)
-  archives)                            registry join)
+  quarterly         unchanged)         fuel standards,    quarter)                per scope)   ▲
+  archives)                            registry join)                                          │
+                                                                                               │
+OpenStreetMap ──► road network of FVG (downloaded once) ──► best stations ─────────────────────┤
+Photon, Nominatim ──► addresses typed in the map's search bar ─────────────────────────────────┘
 ```
 
 - [1. Source](#1-source-mimit-open-data) · [2. Download](#2-download) ·
   [3. Cleaning](#3-cleaning-one-day) · [4. Station ratings](#4-station-ratings-once-a-quarter) ·
   [5. Database](#5-postgresql-database) · [6. Server](#6-the-server) ·
-  [7. API](#7-api) · [8. Map](#8-map)
+  [7. API](#7-api) · [8. Map](#8-map) · [9. Best station](#9-best-station-by-price-and-distance)
 - [Timeline of one day](#timeline-of-one-day) · [Test run](#test-run-fvg-from-2026-04-01) ·
   [Where the data is](#where-the-data-is) · [All the docs](#all-the-docs)
 
@@ -113,9 +117,15 @@ Four scripts write to it:
   - a failed update is retried hourly;
   - its status is in `data/server_status.json`, and the container is marked
     unhealthy after 26 hours without a successful update;
-  - a database lock stops two workers from writing at once.
+  - a database lock stops two workers from writing at once;
+  - on its first start it also downloads the road network of FVG for
+    [step 9](#9-best-station-by-price-and-distance), in the background (about
+    10 minutes; the prices don't wait for it). `FUEL_PRICES_ROAD_MAP=0` turns
+    this off.
 - **`api`**: Django with gunicorn, connected as **`fuel_reader`**, a database
-  user that can only read.
+  user that can only read. It loads the road network from the `fuel_data`
+  volume (read only) when it starts: about 1 GB of memory, shared by its
+  processes.
 
 ## 7. API
 
@@ -128,14 +138,39 @@ Four scripts write to it:
 | `prices` | one day as GeoJSON, by fuel, service, rectangle or circle, reliable stations only |
 | `stations/<id>` | details, every price with its quality flags, rating |
 | `stations/<id>/prices` | a station's price history |
+| `optimal` | around a point, the stations worth driving to, ranked by price and road distance, with their routes ([step 9](#9-best-station-by-price-and-distance)) |
+| `geocode` | addresses for the map's search bar: suggestions while typing (Photon), search on Enter (Nominatim) |
 
 ## 8. Map
 
 `http://127.0.0.1:8000/` is a Leaflet page built only on the API
-([map.md](map.md)): pick a day, fuel and area; stations are coloured by price,
-with untrustworthy ones outlined, and listed cheapest first; click a station
-for its details and a 90-day chart. The search is kept in the address, so a
-view can be shared.
+([map.md](map.md)):
+
+- pick a day, fuel and area: the map view, or around a point chosen by a click,
+  by typing an **address** (with suggestions), or by **Use my location**, which
+  follows you and searches again every 200 m;
+- stations are coloured by price, with untrustworthy ones outlined, and listed
+  cheapest first; click a station for its details and a 90-day chart;
+- around a point, the **five best stations** by price and road distance are
+  shown above the list, with the route to the best one drawn on the map
+  ([step 9](#9-best-station-by-price-and-distance));
+- the search is kept in the address bar, so a view can be shared.
+
+## 9. Best station by price and distance
+
+[`src/optimal_station.py`](../src/optimal_station.py), served by
+[`/api/optimal`](api.md#get-apioptimal):
+
+1. it takes the stations within the radius (at most 25 km) in a straight line;
+2. it finds the fastest route to each on the OpenStreetMap road network of
+   Friuli Venezia Giulia, which gives the driving distance and time;
+3. it ranks them by a score mixing the price rank and the distance rank: the
+   map's **Best station** choice favours the cheapest, the closest, or a balance.
+
+The road network (`data/osm/fvg_drive.graphml`, about 100 MB) is downloaded once
+from OpenStreetMap, by the worker or with
+`python src/optimal_station.py download-map`. Until it is there, `/api/optimal`
+answers 503 and the rest of the map works as before. It covers FVG only.
 
 ## Timeline of one day
 
@@ -168,6 +203,7 @@ The test server loads only the current quarter and the two before it
 | `data/fuel_prices_flagged/` | the day tables with the ratings added (TSV) |
 | PostgreSQL, schema `fuel_prices_relational` | the database the API reads |
 | `data/server_status.json` | the worker's status |
+| `data/osm/` | the road network of FVG, for the best stations |
 
 On the server, `data/` is the `fuel_data` volume and the database the `pgdata`
 volume.
@@ -188,6 +224,6 @@ volume.
 | [fuel_prices_relational_metadata_english_only.md](fuel_prices_relational_metadata_english_only.md), [fuel_prices_relational_metadata.yaml](fuel_prices_relational_metadata.yaml) | its tables and columns |
 | [db_sample.tsv](db_sample.tsv) | a small sample used by the tests |
 | [server.md](server.md) | Docker Compose, the worker, settings, the read-only user |
-| [api.md](api.md) | the JSON API |
+| [api.md](api.md) | the JSON API, including `/api/optimal` and `/api/geocode` |
 | [django_architecture.md](django_architecture.md) | how the Django code is organised |
-| [map.md](map.md) | the map page |
+| [map.md](map.md) | the map page, including the address bar and the best stations |

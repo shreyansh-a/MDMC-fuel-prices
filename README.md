@@ -41,3 +41,4 @@ MDMC project for curating fuel price data in Italy
 - 2026-12-09 api/: Django read-only JSON API (prices by date and area, stations); docs/api.md
 - 2026-12-09 api/prices/ui/: map page (Leaflet) at /, search by day, fuel and area; docs/map.md
 - 2026-12-09 docs/django_architecture.md: how the Django API and map are organised
+- 2026-12-09 docs/README.md: pipeline overview; merged main (PR #5: optimal_station, /api/optimal, address bar)
