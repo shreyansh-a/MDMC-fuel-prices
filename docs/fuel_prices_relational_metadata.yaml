@@ -33,25 +33,27 @@ general_notes:
   - id: engine_neutral
     it: >-
       Lo schema non dipende dal motore. I tipi (dtype) seguono il vocabolario degli altri
-      file di metadati; sql_type indica il tipo SQL consigliato (SQLite / PostgreSQL).
+      file di metadati; sql_type indica il tipo SQL (PostgreSQL).
     en: >-
       The schema is engine-neutral. dtype follows the vocabulary of the other metadata
-      files; sql_type gives the suggested SQL type (SQLite / PostgreSQL).
+      files; sql_type gives the SQL type (PostgreSQL).
 
   - id: implementation
     it: >-
-      Database SQLite creato da src/build_relational_db.py (tabella completa) e aggiornato
-      ogni giorno da src/daily_relational_db.py: data/fuel_prices_relational[-<scope>].sqlite.
+      Database PostgreSQL creato da src/build_relational_db.py (tabella completa) e aggiornato
+      ogni giorno da src/daily_relational_db.py, nello schema fuel_prices_relational[_<scope>].
+      Le chiavi surrogate sono colonne IDENTITY.
     en: >-
-      SQLite database created by src/build_relational_db.py (full table) and updated daily
-      by src/daily_relational_db.py: data/fuel_prices_relational[-<scope>].sqlite.
+      PostgreSQL database created by src/build_relational_db.py (full table) and updated
+      daily by src/daily_relational_db.py, in the schema fuel_prices_relational[_<scope>].
+      Surrogate keys are IDENTITY columns.
 
   - id: one_scope_per_database
     it: >-
-      Un database contiene un solo ambito geografico (FVG, un elenco di province o ALL),
+      Uno schema contiene un solo ambito geografico (FVG, un elenco di province o ALL),
       registrato in daily_detail.scope e performance_run.scope.
     en: >-
-      A database holds one geographic scope (FVG, a list of provinces, or ALL), recorded
+      A schema holds one geographic scope (FVG, a list of provinces, or ALL), recorded
       in daily_detail.scope and performance_run.scope.
 
   - id: values_as_published
@@ -411,7 +413,7 @@ tables:
       - name:      stale_days
         label:     {it: Giorni prima di non aggiornato, en: Stale days}
         dtype:     float64
-        sql_type:  REAL
+        sql_type:  DOUBLE PRECISION
         role:      parameter
         nullable:  false
         default:   7
@@ -878,7 +880,7 @@ tables:
       - name:         latitude
         label:        {it: Latitudine, en: Latitude}
         dtype:        float64
-        sql_type:     REAL
+        sql_type:     DOUBLE PRECISION
         role:         geo_latitude
         nullable:     true
         unit:         decimal_degrees
@@ -891,7 +893,7 @@ tables:
       - name:         longitude
         label:        {it: Longitudine, en: Longitude}
         dtype:        float64
-        sql_type:     REAL
+        sql_type:     DOUBLE PRECISION
         role:         geo_longitude
         nullable:     true
         unit:         decimal_degrees
@@ -1048,7 +1050,7 @@ tables:
       - name:      median_age_days
         label:     {it: Età mediana del prezzo, en: Median price age}
         dtype:     float64
-        sql_type:  REAL
+        sql_type:  DOUBLE PRECISION
         role:      quality
         nullable:  true
         unit:      days

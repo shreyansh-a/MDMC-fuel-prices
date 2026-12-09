@@ -12,8 +12,8 @@ Joins the two branches of the pipeline, which run at different rates:
   data/fuel_prices_days/ as before.
 
 Step 2 loads the day into the relational database
-(src/daily_relational_db.py, docs/relational_db.md):
-data/fuel_prices_relational[-<scope>].sqlite, created if missing. The day is
+(src/daily_relational_db.py, docs/relational_db.md): the PostgreSQL schema
+fuel_prices_relational[_<scope>], created if missing. The day is
 linked to the station performance of the same quarter as its flags, added to
 the database the first time it is used. --no-db skips this step.
 
@@ -40,11 +40,11 @@ import argparse
 import datetime as dt
 import logging
 import re
-import sqlite3
 import sys
 from pathlib import Path
 
 import pandas as pd
+import psycopg
 import requests
 
 import station_flags
@@ -218,13 +218,15 @@ def run_day(
     data_dir: Path = DATA_DIR,
     flags_dir: Path = FLAGS_DIR,
     refresh_flags: bool = False,
-    db: Path | None = None,
+    db: str | None = None,
     load_db: bool = True,
+    schema: str | None = None,
 ) -> Path:
     """Build the day's price table, attach the station flags and return the output path.
 
-    With `load_db`, the day is also loaded into the relational database `db`
-    (default: data/fuel_prices_relational[-<scope>].sqlite).
+    With `load_db`, the day is also loaded into the relational database: `db` is the
+    PostgreSQL connection string (default: $FUEL_PRICES_DATABASE_URL) and `schema`
+    the schema (default: fuel_prices_relational[_<scope>]).
     """
     cfg = Config(provinces, data_dir)
     suffix = "" if provinces == frozenset(FVG_PROVINCES) else f"-{cfg.scope}"
@@ -250,10 +252,8 @@ def run_day(
         log.warning("%s: no prices, relational database not updated", day)
     elif load_db:
         # imported here: the relational modules import this one
-        from build_relational_db import db_path
         from daily_relational_db import load_flagged_day
-        load_flagged_day(prices, label, flags, provinces, db or db_path(data_dir, provinces),
-                         flags_dir, refresh_flags)
+        load_flagged_day(prices, label, flags, provinces, db, schema, flags_dir, refresh_flags)
     return dest
 
 
@@ -272,9 +272,11 @@ def main() -> None:
                         help="station flags folder (default: <data-dir>/flags)")
     parser.add_argument("--refresh-flags", action="store_true",
                         help="recompute the flags of the day's previous quarter even if saved")
-    parser.add_argument("--db", type=Path, default=None,
-                        help="relational database (default: "
-                             "<data-dir>/fuel_prices_relational[-<scope>].sqlite)")
+    parser.add_argument("--db", default=None, metavar="URL",
+                        help="PostgreSQL connection string of the relational database "
+                             "(default: $FUEL_PRICES_DATABASE_URL, else postgresql:///fuel_prices)")
+    parser.add_argument("--schema", default=None,
+                        help="schema of the relational database (default: fuel_prices_relational[_<scope>])")
     parser.add_argument("--no-db", action="store_true",
                         help="do not load the day into the relational database")
     args = parser.parse_args()
@@ -285,8 +287,8 @@ def main() -> None:
     try:
         day = args.date or latest_day(args.data_dir)
         run_day(day, provinces, args.data_dir, args.flags_dir or args.data_dir / "flags",
-                args.refresh_flags, args.db, not args.no_db)
-    except (RuntimeError, OSError, ValueError, sqlite3.Error, requests.RequestException) as e:
+                args.refresh_flags, args.db, not args.no_db, args.schema)
+    except (RuntimeError, OSError, ValueError, psycopg.Error, requests.RequestException) as e:
         raise SystemExit(f"Error: {e}") from None
 
 

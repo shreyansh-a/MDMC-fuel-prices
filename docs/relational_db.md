@@ -1,19 +1,42 @@
 # Relational database
 
-Two scripts write the SQLite database described in
+Two scripts write the PostgreSQL database described in
 [`fuel_prices_relational_metadata_english_only.md`](fuel_prices_relational_metadata_english_only.md)
-(machine-readable: [`fuel_prices_relational_metadata.yaml`](fuel_prices_relational_metadata.yaml)):
-`data/fuel_prices_relational[-<scope>].sqlite`, no suffix for FVG.
+(machine-readable: [`fuel_prices_relational_metadata.yaml`](fuel_prices_relational_metadata.yaml)).
 
 ```
-python src/build_relational_db.py                  # once: the full table -> new database
+python src/build_relational_db.py                  # once: the full table -> new schema
 python src/daily_pipeline.py                       # daily: flagged TSV, then this database
 python src/daily_relational_db.py                  # daily, database only
 python src/daily_relational_db.py --date 2026-11-15
 python src/daily_relational_db.py --from-file data/fuel_prices_days/fuel_prices-20261202.tsv
 ```
 
-Needs SQLite 3.44 or later (Python's `sqlite3`).
+## Connection and schema
+
+Needs a PostgreSQL server (tested with 18) and the `psycopg` package
+(`requirements.txt`). Every script takes:
+
+- `--db URL`: the connection string, e.g. `postgresql://user:password@host:5432/fuel_prices`.
+  Default: the environment variable `FUEL_PRICES_DATABASE_URL`, else
+  `postgresql:///fuel_prices` (local server, current user, database `fuel_prices`).
+  Keep passwords out of the command line: use `FUEL_PRICES_DATABASE_URL` or `~/.pgpass`.
+- `--schema NAME`: the PostgreSQL schema (namespace) holding the tables and views.
+  One scope per schema: `fuel_prices_relational` for FVG,
+  `fuel_prices_relational_<scope>` otherwise (e.g. `fuel_prices_relational_ts_ud`).
+
+The database must exist, and the user needs the right to create schemas in it:
+
+```
+createdb fuel_prices
+export FUEL_PRICES_DATABASE_URL=postgresql:///fuel_prices
+```
+
+Readers (notebooks, an API) set `search_path` to the schema, or qualify the
+names: `SELECT * FROM fuel_prices_relational.fuel_price_flat`. In
+`fuel_price_flat`, `price`, the station shares and `price_reported_at` are text
+in the flat-table format (`1.800`, `2026-11-30T07:00:58`); the tables hold them
+as `NUMERIC` and `TIMESTAMP`. Dates are `DATE` everywhere.
 
 ## Full build: `build_relational_db.py`
 
@@ -30,8 +53,9 @@ finished quarter:
   a run on the raw files, which keeps rows that sanification rejects.
 
 A day is linked to the run of the quarter before its own. The first quarter of
-the data has none. The database is written to `<db>.part` and renamed at the
-end. An existing database is replaced only with `--force`.
+the data has none. The schema is written as `<schema>_part` and renamed at the
+end, in one transaction, so readers never see a half-built schema. An existing
+schema is replaced only with `--force`.
 
 ## Daily update
 
@@ -51,7 +75,9 @@ the previous quarter is, in order:
 3. the flags file of [`daily_pipeline.flags_for_day`](daily_pipeline.md#which-quarters-flags),
    computed and saved if needed, or the latest earlier quarter on disk.
 
-The database is created if missing, so daily loading can start without a full build.
+The schema is created if missing, so daily loading can start without a full
+build. Each day is loaded in one transaction: readers see the old day or the new
+one, never a mix.
 
 ## Station versions
 
@@ -62,7 +88,15 @@ all their `station_day` rows, so the history stays contiguous whatever the load 
 
 ## Checks
 
-`tests/test_relational_db.py` runs offline. It checks:
+`tests/test_relational_db.py` runs offline against a PostgreSQL server named by
+`FUEL_PRICES_TEST_DATABASE_URL` (skipped if unset). Each test writes to its own
+`test_<random>` schema and drops it afterwards:
+
+```
+FUEL_PRICES_TEST_DATABASE_URL=postgresql:///fuel_test python -m pytest tests/
+```
+
+It checks:
 
 - the tables against the YAML;
 - the round trip of `docs/db_sample.tsv` through the `fuel_price_flat` view;

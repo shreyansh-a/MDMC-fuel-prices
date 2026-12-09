@@ -4,6 +4,8 @@ requests>=2.31
 pandas>=2.2
 numpy>=1.26
 matplotlib>=3.8
+# Relational database (src/build_relational_db.py and the daily load): PostgreSQL client
+psycopg[binary]>=3.2
 # Validation against docs/fuel_prices_metadata.yaml (src/validate.py)
 pyyaml>=6.0
 # Jupyter kernel for running the notebook locally (e.g. in VS Code)

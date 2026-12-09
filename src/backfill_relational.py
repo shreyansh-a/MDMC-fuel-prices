@@ -22,18 +22,20 @@ rejected_rows.tsv, unmapped_fuels.tsv) are written to
 data/backfill_work/qc/<scope>/; fuel names missing from the map are also
 logged as warnings.
 
-The database is written to <db>.part and renamed when complete. If the run is
-interrupted (Ctrl+C, a closed terminal, a crash, a network outage), the next
-run resumes by itself from the <db>.part: the quarters already loaded are
-skipped and a half-loaded quarter is reloaded (a day already loaded is
-replaced). Ctrl+C or SIGTERM stops cleanly after the quarter being loaded.
-An existing database is replaced only with --force, which also discards an
-interrupted run; to add one day, use src/daily_relational_db.py.
+The database is PostgreSQL (--db, else $FUEL_PRICES_DATABASE_URL, else
+postgresql:///fuel_prices). The schema (--schema, else
+fuel_prices_relational[_<scope>]) is written as <schema>_part and renamed when
+complete. If the run is interrupted (Ctrl+C, a closed terminal, a crash, a
+network outage), the next run resumes by itself from <schema>_part: the
+quarters already loaded are skipped and a half-loaded quarter is reloaded (a day
+already loaded is replaced). Ctrl+C or SIGTERM stops cleanly after the quarter
+being loaded. An existing schema is replaced only with --force, which also
+discards an interrupted run; to add one day, use src/daily_relational_db.py.
 
 Usage:
     python src/backfill_relational.py                         # FVG, all dates
     python src/backfill_relational.py --jobs 3                # run it again to resume
-    python src/backfill_relational.py --from 2022-10-01 --to 2022-12-31 --db /tmp/try.sqlite --force
+    python src/backfill_relational.py --from 2022-10-01 --to 2022-12-31 --schema try --force
 """
 
 from __future__ import annotations
@@ -48,6 +50,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import pandas as pd
+import psycopg
 
 import station_flags
 from build_fuel_db import (
@@ -70,14 +73,22 @@ from build_fuel_db import (
     short_source,
 )
 from build_relational_db import (
+    DEFAULT_URL,
     FLAT_COLUMNS,
+    SCHEMA_PREFIX,
+    URL_ENV,
     RelationalDB,
     _parse_label,
+    analyze,
     connect,
     create_schema,
-    db_path,
+    drop_schema,
+    publish_schema,
     quarter_flags,
     quarter_label,
+    schema_exists,
+    schema_name,
+    use_schema,
 )
 from daily_pipeline import FLAGS_DIR, previous_quarter
 
@@ -122,19 +133,17 @@ def _drop_parts(cfg: Config, parts: list[Path], unit: str) -> None:
 class Loader:
     """Loads sanified days into the database and rates the quarters that finish."""
 
-    def __init__(self, db: Path, provinces: frozenset[str] | None, flags_dir: Path,
-                 force: bool = False) -> None:
-        self.final, self.provinces, self.flags_dir = db, provinces, flags_dir
-        self.tmp = db.with_name(db.name + ".part")
-        self.resumed = self.tmp.exists() and not force
-        if not self.resumed:
-            self.tmp.unlink(missing_ok=True)
-        db.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = connect(self.tmp)
-        self.conn.execute("PRAGMA synchronous = NORMAL")  # a crash must not lose committed days
-        self.conn.execute("PRAGMA journal_mode = WAL")  # and must not corrupt the file
-        if not self.resumed:
-            create_schema(self.conn)
+    def __init__(self, url: str | None, schema: str, provinces: frozenset[str] | None,
+                 flags_dir: Path, force: bool = False) -> None:
+        self.final, self.provinces, self.flags_dir = schema, provinces, flags_dir
+        self.tmp = schema + "_part"
+        self.conn = connect(url)
+        self.resumed = schema_exists(self.conn, self.tmp) and not force
+        if self.resumed:
+            use_schema(self.conn, self.tmp)
+        else:
+            drop_schema(self.conn, self.tmp)
+            create_schema(self.conn, self.tmp)
         self.rdb = RelationalDB(self.conn, Config(provinces).scope)
         self.rdb.add_fuel_map(load_fuel_map())
         self.current = station_flags.quarter_label(*_quarter_of(dt.datetime.now(ROME).date()))
@@ -165,17 +174,13 @@ class Loader:
         return len(table)
 
     def finish(self) -> None:
-        """Seal the database: the .part becomes the final file."""
-        self.conn.execute("PRAGMA optimize")
-        self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        self.conn.execute("PRAGMA journal_mode = DELETE")
+        """Seal the database: <schema>_part replaces the final schema."""
+        analyze(self.conn)
+        publish_schema(self.conn, self.tmp, self.final)
         self.conn.close()
-        for extra in ("-wal", "-shm"):
-            Path(str(self.tmp) + extra).unlink(missing_ok=True)
-        self.tmp.replace(self.final)
 
     def suspend(self) -> None:
-        """Close the .part as it is: the next run resumes from it."""
+        """Close <schema>_part as it is: the next run resumes from it."""
         self.conn.close()
 
 
@@ -201,26 +206,27 @@ def merge_qc(cfg: Config) -> Path | None:
     return unmapped
 
 
-def backfill(provinces: frozenset[str] | None, db: Path, data_dir: Path, flags_dir: Path,
-             start: dt.date, end: dt.date, jobs: int = 1, force: bool = False) -> int | None:
-    """Build the database from the archives and live files; resume an interrupted run.
+def backfill(provinces: frozenset[str] | None, db: str | None, schema: str, data_dir: Path,
+             flags_dir: Path, start: dt.date, end: dt.date, jobs: int = 1, force: bool = False) -> int | None:
+    """Build the schema from the archives and live files; resume an interrupted run.
 
-    Return the number of price rows in the database, or None if the run was stopped
-    (the next run resumes it).
+    `db` is the PostgreSQL connection string. Return the number of price rows in
+    the schema, or None if the run was stopped (the next run resumes it).
     """
-    if db.exists() and not force:
-        raise FileExistsError(f"{db} exists: use --force to rebuild it, "
-                              "or src/daily_relational_db.py to add days")
+    with connect(db) as conn:
+        if schema_exists(conn, schema) and not force:
+            raise FileExistsError(f"schema {schema} exists: use --force to rebuild it, "
+                                  "or src/daily_relational_db.py to add days")
     cfg = Config(provinces, data_dir / WORK_SUBDIR, keep_raw=False, force=True)
     _prepare_work_dir(cfg, data_dir)
     corrections = index_corrections(download_corrections(cfg))
-    loader = Loader(db, provinces, flags_dir, force)
+    loader = Loader(db, schema, provinces, flags_dir, force)
     archived = quarters(start, end)
     todo = [q for q in archived if not (loader.resumed and loader.complete(*q))]
     if loader.resumed:
         log.info("resuming %s: %d of %d quarters already loaded", loader.tmp, len(archived) - len(todo),
                  len(archived))
-    log.info("scope %s: %d archived quarters to load into %s", cfg.scope, len(todo), db)
+    log.info("scope %s: %d archived quarters to load into schema %s", cfg.scope, len(todo), schema)
     pending = {_quarter_of(dt.datetime.now(ROME).date())}
 
     stop = {"requested": False}
@@ -276,7 +282,7 @@ def backfill(provinces: frozenset[str] | None, db: Path, data_dir: Path, flags_d
     except BaseException:
         loader.suspend()  # whatever went wrong, what is loaded stays and the next run resumes
         raise
-    log.info("%s: %d price rows", db, total)
+    log.info("schema %s: %d price rows", schema, total)
     return total
 
 
@@ -295,17 +301,20 @@ def main() -> None:
     parser.add_argument("--jobs", type=int, default=1, help="quarters downloaded and sanified at once")
     parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
     parser.add_argument("--flags-dir", type=Path, default=FLAGS_DIR)
-    parser.add_argument("--db", type=Path, default=None, help="default: <data-dir>/fuel_prices_relational.sqlite")
+    parser.add_argument("--db", default=None, metavar="URL",
+                        help=f"PostgreSQL connection string (default: ${URL_ENV}, else {DEFAULT_URL})")
+    parser.add_argument("--schema", default=None,
+                        help=f"schema to write (default: {SCHEMA_PREFIX}[_<scope>])")
     parser.add_argument("--force", action="store_true",
                         help="replace an existing database and discard an interrupted run")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     provinces = None if args.national else frozenset(args.provinces or FVG_PROVINCES)
     try:
-        backfill(provinces, args.db or db_path(args.data_dir, provinces), args.data_dir,
+        backfill(provinces, args.db, args.schema or schema_name(provinces), args.data_dir,
                  args.flags_dir, args.start, args.end, args.jobs, args.force)
-    except FileExistsError as e:
-        sys.exit(str(e))
+    except (FileExistsError, psycopg.Error) as e:
+        sys.exit(f"Error: {e}")
 
 
 if __name__ == "__main__":

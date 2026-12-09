@@ -44,7 +44,7 @@ Tests: `tests/test_fetch_mimit.py` (the fetch) and `tests/test_live_integration.
 | daily | QC, sanification, registry and fuel-name joins of the day's two raw files | `build_fuel_day.build_day` ([report](data_sanification_report.md)) | `data/fuel_prices_days/fuel_prices-YYYYMMDD.tsv` (+ `.qc.tsv`, `.rejected.tsv`) |
 | quarterly | station flags of the last finished quarter | `station_flags.flag_quarter` ([flags](station_flags.md)) | `data/flags/station_flags-YYYYQN-GO_PN_TS_UD.csv` |
 | daily | the day's prices joined with the flags | `daily_pipeline.add_station_flags` | `data/fuel_prices_flagged/fuel_prices_flagged-YYYYMMDD.tsv` |
-| daily | step 2: the day loaded into the relational database | `daily_relational_db.load_flagged_day` ([database](relational_db.md)) | `data/fuel_prices_relational.sqlite` |
+| daily | step 2: the day loaded into the relational database | `daily_relational_db.load_flagged_day` ([database](relational_db.md)) | PostgreSQL schema `fuel_prices_relational` |
 
 The quarterly step has no schedule of its own. The first daily run that needs
 a quarter's flags computes and saves them. Later runs read the saved file.
@@ -69,7 +69,9 @@ quarter, not on that day.
 ## Step 2: relational database
 
 After the flagged TSV, the day is loaded into the relational database
-(created if missing; `--db` to choose the file, `--no-db` to skip). It is
+(the PostgreSQL schema `fuel_prices_relational[_<scope>]`, created if missing;
+`--db` for the connection string, default `$FUEL_PRICES_DATABASE_URL`;
+`--schema` for another schema; `--no-db` to skip). It is
 linked to the station performance of the same quarter as
 `station_flags_quarter`. That quarter is added to the database the first time
 a day uses it. If the database already has it (e.g. from the full build), the
@@ -82,12 +84,12 @@ already loaded is replaced.
 relational database straight from the MIMIT archives, with no TSV files in
 between: archives, then QC and sanification (`build_fuel_db.build_quarter`),
 then `RelationalDB.load_day`, quarter by quarter. It resumes after an
-interruption (partial database `<db>.part`) and replaces an existing database
+interruption (partial schema `<schema>_part`) and replaces an existing schema
 only with `--force`. Use `daily_pipeline.py` afterwards to add new days.
 
 ```
 python src/backfill_relational.py --jobs 3
-python src/backfill_relational.py --from 2022-10-01 --to 2022-12-31 --db /tmp/try.sqlite --force
+python src/backfill_relational.py --from 2022-10-01 --to 2022-12-31 --schema try --force
 ```
 
 ## Columns

@@ -39,8 +39,8 @@ daily by [`src/daily_relational_db.py`](../src/daily_relational_db.py)
 
 ## Notes
 
-- Engine-neutral. Suggested SQL types (SQLite / PostgreSQL) are in the YAML (`sql_type`).
-- One database holds one scope (FVG, a province list or ALL).
+- PostgreSQL. The SQL types are in the YAML (`sql_type`); surrogate keys are `IDENTITY` columns.
+- One schema holds one scope (FVG, a province list or ALL): `fuel_prices_relational[_<scope>]`.
 - Values are as published by MIMIT, cleaned of technical defects only. Problem rows are flagged, never altered or dropped.
 - **A quality flag is stored only if it cannot be recomputed** from stored columns. The rest are computed by the view `price_qc_flag_all`.
 - What depends on (day, station) is in `station_day`; only what also depends on fuel and service mode is in `fuel_price`.
