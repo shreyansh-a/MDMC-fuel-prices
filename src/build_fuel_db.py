@@ -1157,12 +1157,12 @@ def concatenate(cfg: Config, output: Path, single: bool = False) -> int:
         frames = [pd.read_csv(p, sep="\t", dtype=str, keep_default_na=False)
                   for p in sorted((cfg.qc_dir / "parts").glob(f"*.{kind}.tsv"))]
         if frames:
-            qc = pd.concat(frames, ignore_index=True).sort_values(
-                ["extraction_date", "dataset"], kind="stable")
+            # the unmapped-fuels report has no `dataset` column
+            order = ["extraction_date", "descCarburante" if kind == "unmapped" else "dataset"]
+            qc = pd.concat(frames, ignore_index=True).sort_values(order, kind="stable")
             name = {"files": "qc_files.tsv", "rejected": "rejected_rows.tsv",
                     "unmapped": "unmapped_fuels.tsv"}[kind]
             if kind == "unmapped":
-                qc = qc.sort_values(["extraction_date", "descCarburante"], kind="stable")
                 if qc.empty:
                     (cfg.qc_dir / name).unlink(missing_ok=True)
                     continue

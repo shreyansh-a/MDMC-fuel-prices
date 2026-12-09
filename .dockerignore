@@ -1,0 +1,9 @@
+# Build context of deploy/Dockerfile: only src/ and a few docs/ files are copied.
+.git
+.venv
+data
+visualization
+tests
+**/__pycache__
+**/.pytest_cache
+deploy/.env

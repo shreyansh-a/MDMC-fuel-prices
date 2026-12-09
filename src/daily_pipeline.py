@@ -11,20 +11,30 @@ Joins the two branches of the pipeline, which run at different rates:
   sanification, registry and fuel-name joins), written to
   data/fuel_prices_days/ as before.
 
+Step 2 loads the day into the relational database
+(src/daily_relational_db.py, docs/relational_db.md): the PostgreSQL schema
+fuel_prices_relational[_<scope>], created if missing. --no-db skips this step.
+
 The flags of a day are those of the quarter before the day's quarter: the
 latest finished one, whose archive MIMIT publishes some weeks after it ends.
-Until then, the latest flags file already on disk is used, and
-`station_flags_quarter` says which quarter the flags come from.
+With the database, they are its station performance of that quarter when it
+has one (from the backfill or src/catchup_relational.py), so no archive is
+downloaded again; otherwise they are chosen as in
+daily_relational_db.run_for_day and stored there, and the flagged TSV and the
+database always show the same flags. Without it (--no-db), they come from
+data/flags/. Until the quarter is archived, the latest earlier flags are used,
+and `station_flags_quarter` says which quarter the flags come from.
 
-Output: data/fuel_prices_flagged/fuel_prices_flagged-YYYYMMDD[-<scope>].tsv,
+Outputs: data/fuel_prices_flagged/fuel_prices_flagged-YYYYMMDD[-<scope>].tsv,
 the columns of docs/db_sample.tsv followed by STATION_FLAG_COLUMNS (described
-in docs/daily_pipeline.md).
+in docs/daily_pipeline.md), and the day in the relational database.
 
 Usage:
     python src/daily_pipeline.py                        # latest published day, FVG
     python src/daily_pipeline.py --date 2026-11-15
     python src/daily_pipeline.py --provinces TS UD
     python src/daily_pipeline.py --refresh-flags        # recompute the quarter's flags
+    python src/daily_pipeline.py --no-db                # flagged TSV only
 """
 
 from __future__ import annotations
@@ -37,6 +47,7 @@ import sys
 from pathlib import Path
 
 import pandas as pd
+import psycopg
 import requests
 
 import station_flags
@@ -210,18 +221,55 @@ def run_day(
     data_dir: Path = DATA_DIR,
     flags_dir: Path = FLAGS_DIR,
     refresh_flags: bool = False,
+    db: str | None = None,
+    load_db: bool = True,
+    schema: str | None = None,
 ) -> Path:
-    """Build the day's price table, attach the station flags and return the output path."""
-    cfg = Config(provinces, data_dir)
-    suffix = "" if provinces == frozenset(FVG_PROVINCES) else f"-{cfg.scope}"
-    label, flags = flags_for_day(day, provinces, data_dir, flags_dir, refresh_flags)
+    """Build the day's price table, attach the station flags and return the output path.
 
-    day_table = data_dir / "fuel_prices_days" / f"fuel_prices-{day:%Y%m%d}{suffix}.tsv"
+    With `load_db`, the flags are the database's station performance
+    (daily_relational_db.run_for_day) and the day is loaded into it: `db` is the
+    PostgreSQL connection string (default: $FUEL_PRICES_DATABASE_URL) and `schema`
+    the schema (default: fuel_prices_relational[_<scope>]). Otherwise they come
+    from data/flags/ (flags_for_day).
+    """
+    cfg = Config(provinces, data_dir)
+    if not load_db:
+        label, flags = flags_for_day(day, provinces, data_dir, flags_dir, refresh_flags)
+        return _write_day(cfg, day, label, flags)[0]
+
+    # imported here: the relational modules import this one
+    from build_relational_db import schema_name
+    from daily_relational_db import open_db, run_for_day
+    rdb = open_db(db, schema or schema_name(provinces), cfg.scope)
+    try:
+        run = run_for_day(rdb, day, provinces, data_dir, flags_dir, refresh_flags)
+        if run is None:
+            raise RuntimeError(f"{day}: no station flags in the database or in {flags_dir}")
+        label, flags = rdb.run_table(run)
+        dest, prices = _write_day(cfg, day, label, flags)
+        if prices.empty:
+            log.warning("%s: no prices, relational database not updated", day)
+        else:
+            rows = rdb.load_day(prices, run)
+            log.info("%s: %d rows loaded into schema %s (station performance of %s)",
+                     day, rows, schema or schema_name(provinces), label)
+        return dest
+    finally:
+        rdb.conn.close()
+
+
+def _write_day(cfg: Config, day: dt.date, label: str, flags: pd.DataFrame) -> tuple[Path, pd.DataFrame]:
+    """Build the day's price table, write it with the flags of `label`; return (path, prices)."""
+    suffix = "" if cfg.provinces == frozenset(FVG_PROVINCES) else f"-{cfg.scope}"
+
+    day_table = cfg.data_dir / "fuel_prices_days" / f"fuel_prices-{day:%Y%m%d}{suffix}.tsv"
     day_table.parent.mkdir(parents=True, exist_ok=True)
     build_day(cfg, day, day_table)
 
-    out = add_station_flags(_read_table(day_table), flags, label)
-    dest = data_dir / OUT_SUBDIR / f"fuel_prices_flagged-{day:%Y%m%d}{suffix}.tsv"
+    prices = _read_table(day_table)
+    out = add_station_flags(prices, flags, label)
+    dest = cfg.data_dir / OUT_SUBDIR / f"fuel_prices_flagged-{day:%Y%m%d}{suffix}.tsv"
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + ".part")
     out.to_csv(tmp, sep="\t", index=False, quoting=3, lineterminator="\n")
@@ -230,7 +278,7 @@ def run_day(
     counts = out.drop_duplicates("station_id")["station_flag"].value_counts()
     log.info("%s: %d rows, %d stations (flags of %s: %s)", dest, len(out), out["station_id"].nunique(),
              label, ", ".join(f"{k} {v}" for k, v in counts.items()))
-    return dest
+    return dest, prices
 
 
 def main() -> None:
@@ -248,16 +296,23 @@ def main() -> None:
                         help="station flags folder (default: <data-dir>/flags)")
     parser.add_argument("--refresh-flags", action="store_true",
                         help="recompute the flags of the day's previous quarter even if saved")
+    parser.add_argument("--db", default=None, metavar="URL",
+                        help="PostgreSQL connection string of the relational database "
+                             "(default: $FUEL_PRICES_DATABASE_URL, else postgresql:///fuel_prices)")
+    parser.add_argument("--schema", default=None,
+                        help="schema of the relational database (default: fuel_prices_relational[_<scope>])")
+    parser.add_argument("--no-db", action="store_true",
+                        help="do not load the day into the relational database")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                         stream=sys.stderr)
     provinces = (None if args.national else
                  frozenset(p.strip().upper() for p in (args.provinces or FVG_PROVINCES)))
     try:
-        day = args.date or latest_day()
+        day = args.date or latest_day(args.data_dir)
         run_day(day, provinces, args.data_dir, args.flags_dir or args.data_dir / "flags",
-                args.refresh_flags)
-    except (RuntimeError, OSError, ValueError, requests.RequestException) as e:
+                args.refresh_flags, args.db, not args.no_db, args.schema)
+    except (RuntimeError, OSError, ValueError, psycopg.Error, requests.RequestException) as e:
         raise SystemExit(f"Error: {e}") from None
 
 

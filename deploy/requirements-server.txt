@@ -1,0 +1,15 @@
+# What the server needs: the worker (src/server_worker.py and the pipeline it
+# runs) and the API (api/); the analysis and notebook packages of
+# requirements.txt are left out.
+requests>=2.31
+pandas>=2.2
+numpy>=1.26
+pyyaml>=6.0
+psycopg[binary]>=3.2
+django>=5.2
+gunicorn>=23
+# /api/optimal and its road network (src/optimal_station.py): routing, nearest roads
+osmnx>=2.0
+networkx>=3.2
+geopy>=2.4
+scikit-learn>=1.5
