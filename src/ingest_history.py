@@ -51,7 +51,11 @@ from pathlib import Path
 
 import requests
 
-from ingest import ARCHIVE_URL, DATA_DIR, FVG_PROVINCES, HEADERS, TIMEOUT, _parse_quarter, _quarter, today_rome
+from ingest import ARCHIVE_URL, DATA_DIR, FVG_PROVINCES, HEADERS, TIMEOUT, _quarter, today_rome
+try:
+    from ingest import parse_quarter as _parse_quarter
+except ImportError:  # older ingest.py, before parse_quarter was made public
+    from ingest import _parse_quarter
 
 HISTORY_DIR = DATA_DIR / "history"
 FUELS = ("Benzina", "Gasolio")  # standard products, sold everywhere and every year
