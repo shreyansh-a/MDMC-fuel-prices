@@ -43,6 +43,7 @@ Usage:
     python src/location_audit.py --refresh-map    # download the map's stations again
     python src/location_audit.py --history all    # compare with every quarter since 2015
     python src/location_audit.py --quarter 2026Q2 # compare with another quarter's records
+    python src/location_audit.py --for-quarter 2026Q3   # the stations of 2026 Q3, for station_flags.py
 
 In a notebook:
     from location_audit import audit
@@ -63,7 +64,7 @@ import numpy as np
 import pandas as pd
 
 import location_check as lc
-from ingest import DATA_DIR, FVG_PROVINCES, _parse_quarter
+from ingest import DATA_DIR, FVG_PROVINCES, parse_quarter as _parse_quarter
 from station_corrections import apply_corrections, load_corrections
 
 OUT_DIR = DATA_DIR / "location_audit"
@@ -158,6 +159,21 @@ def history_registries(history_dir: Path = HISTORY_DIR) -> pd.DataFrame:
     for c in ("latitude", "longitude"):
         h[c] = pd.to_numeric(h[c].str.replace(",", "."), errors="coerce")
     return h
+
+
+def quarter_stations(year: int, quarter: int, provinces=FVG_PROVINCES,
+                     data_dir: Path = DATA_DIR) -> tuple[pd.DataFrame, dt.date]:
+    """The stations of one quarter: every station in its daily registries, with its latest
+    details in the quarter (as src/station_flags.py takes them). Returns (stations, last day)."""
+    first = dt.date(year, 3 * quarter - 2, 1)
+    end = dt.date(year + quarter // 4, 3 * quarter % 12 + 1, 1)
+    files = [f for f in _registry_files(provinces, data_dir) if first <= _file_day(f) < end]
+    if not files:
+        raise FileNotFoundError(f"No daily registries of {year} Q{quarter} in {data_dir}: "
+                                f"run python src/ingest.py --quarter {year}Q{quarter} --fvg")
+    st = (pd.concat((read_registry(f) for f in files), ignore_index=True)
+          .drop_duplicates("station_id", keep="last").reset_index(drop=True))
+    return st, _file_day(files[-1])
 
 
 def _km_between(lat1, lon1, lat2, lon2):
@@ -426,6 +442,7 @@ def verdicts(st: pd.DataFrame) -> pd.DataFrame:
 
 def audit(provinces=FVG_PROVINCES, offline: bool = False, refresh_map: bool = False,
           history: str = "quarter", quarter: tuple[int, int] | None = None,
+          for_quarter: tuple[int, int] | None = None,
           data_dir: Path = DATA_DIR, out_dir: Path = OUT_DIR) -> pd.DataFrame:
     """Run every check on the latest registry; save and return one row per station.
 
@@ -433,9 +450,19 @@ def audit(provinces=FVG_PROVINCES, offline: bool = False, refresh_map: bool = Fa
     `quarter` (default: the last finished one, e.g. 2026 Q3 in December 2026); "all"
     compares with every quarter since 2015 (data/history), which also finds stations
     re-registered years ago.
+
+    for_quarter: check the stations of that quarter instead of the latest registry
+    (their latest details in the quarter, compared with that quarter's records), and also
+    save data/flags/station_locations-YYYYQN-<PROV_...>.csv, the file src/station_flags.py
+    reads for its `location_flag` column.
     """
-    st, day = latest_registry(provinces, data_dir)
-    print(f"Registry of {day}: {len(st)} stations")
+    if for_quarter:
+        st, day = quarter_stations(*for_quarter, provinces, data_dir)
+        quarter = quarter or for_quarter
+        print(f"Stations of {for_quarter[0]} Q{for_quarter[1]}: {len(st)}")
+    else:
+        st, day = latest_registry(provinces, data_dir)
+        print(f"Registry of {day}: {len(st)} stations")
     if history == "all":
         hist = history_registries()
         print("History: every quarter since 2015 (data/history)")
@@ -480,13 +507,23 @@ def audit(provinces=FVG_PROVINCES, offline: bool = False, refresh_map: bool = Fa
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / f"station_locations-{day:%Y%m%d}{'-history_all' if history == 'all' else ''}.csv"
+    name = f"{for_quarter[0]}Q{for_quarter[1]}" if for_quarter else f"{day:%Y%m%d}"
+    path = out_dir / f"station_locations-{name}{'-history_all' if history == 'all' else ''}.csv"
     cols = ["station_id", "verdict", "reasons", "brand", "station_name", "operator", "station_type", "address",
             "municipality", "province", "latitude", "longitude", "suggested_lat", "suggested_lon", "suggested_from",
             "map_match", "map_m", "map_name", "map_url", "town_at_point", "former_ids", "former_m", "moved_m",
             "hand_check", "address_registry", "latitude_registry", "longitude_registry", "maps_address", "maps_point"]
     st[cols].to_csv(path, index=False)
     print(f"Saved {path}")
+    if for_quarter:  # the file src/station_flags.py reads (same name pattern as its flags)
+        flags_dir = Path(data_dir) / "flags"
+        flags_dir.mkdir(parents=True, exist_ok=True)
+        label = f"{for_quarter[0]}Q{for_quarter[1]}"
+        flags_path = flags_dir / f"station_locations-{label}-{'_'.join(sorted(p.upper() for p in provinces))}.csv"
+        (st[["station_id", "verdict", "reasons"]]
+         .rename(columns={"station_id": "idimpianto", "verdict": "location_flag", "reasons": "location_reasons"})
+         .assign(quarter=label).to_csv(flags_path, index=False))
+        print(f"Saved {flags_path} (read by src/station_flags.py)")
     print(st["verdict"].value_counts().to_string())
     return st[cols]
 
@@ -500,9 +537,12 @@ def main() -> None:
                         help="registry records to compare with: one quarter (default) or every quarter since 2015")
     parser.add_argument("--quarter", type=_parse_quarter, default=None, metavar="YYYYQN",
                         help="the quarter for --history quarter (default: the last finished one)")
+    parser.add_argument("--for-quarter", type=_parse_quarter, default=None, metavar="YYYYQN",
+                        help="check that quarter's stations and save the location flags "
+                             "src/station_flags.py reads (data/flags/station_locations-YYYYQN-...csv)")
     args = parser.parse_args()
     audit(args.provinces, offline=args.offline, refresh_map=args.refresh_map, history=args.history,
-          quarter=args.quarter)
+          quarter=args.quarter, for_quarter=args.for_quarter)
 
 
 if __name__ == "__main__":
