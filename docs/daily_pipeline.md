@@ -15,22 +15,27 @@ Run it once a day, after MIMIT publishes the files (around 08:45 Rome time).
 The live files hold only the latest day, so a missed day of the current
 quarter can only be rebuilt once the quarter is archived.
 
-## Step 0: fetching the live files
+## Live files: one download path
 
-[`src/fetch_mimit.py`](../src/fetch_mimit.py) is an optional first step that
-only gets the national live files onto disk (`data/raw/live/`), with retries,
-a freshness check and a manifest of what happened. With `--wait 90` it polls
-until yesterday's files are published, so it can run from cron just before
-`daily_pipeline.py`. It exits with 1 if a file is stale, invalid or
-unreachable, so cron can alert. `daily_pipeline.py` does not need it: it
-reuses the files saved there, and otherwise downloads the live file itself
-(one attempt, no retries).
+[`src/fetch_mimit.py`](../src/fetch_mimit.py) is the only code that downloads
+the live files (details in [api_ingestion.md](api_ingestion.md)): retries, a
+check of the file, saved unchanged in `data/raw/live/`, one line per attempt in
+`data/raw/live/manifest.jsonl`. `daily_pipeline.py`, `build_fuel_day.py` and
+`daily_relational_db.py` use it too: finding the latest day
+(`build_fuel_day.latest_day`) and fetching a live file that is not on disk
+(`build_fuel_day.fetch_live`) both go through `fetch_mimit.fetch_dataset`, so
+the file saved there is the one the build then reads.
+
+Run it on its own, before the pipeline, to wait for the new day. With
+`--wait 90` it polls until yesterday's files are published, and exits with 1 if
+a file is stale, invalid or unreachable, so cron can alert.
 
 ```
 python src/fetch_mimit.py --wait 90 && python src/daily_pipeline.py
 ```
 
-Its tests (`tests/test_fetch_mimit.py`) run offline.
+Tests: `tests/test_fetch_mimit.py` (the fetch) and `tests/test_live_integration.py`
+(the build using it) run offline.
 
 ## Two update rates
 

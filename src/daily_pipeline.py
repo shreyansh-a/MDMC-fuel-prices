@@ -283,7 +283,7 @@ def main() -> None:
     provinces = (None if args.national else
                  frozenset(p.strip().upper() for p in (args.provinces or FVG_PROVINCES)))
     try:
-        day = args.date or latest_day()
+        day = args.date or latest_day(args.data_dir)
         run_day(day, provinces, args.data_dir, args.flags_dir or args.data_dir / "flags",
                 args.refresh_flags, args.db, not args.no_db)
     except (RuntimeError, OSError, ValueError, sqlite3.Error, requests.RequestException) as e:

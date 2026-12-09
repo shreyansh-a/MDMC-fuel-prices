@@ -54,7 +54,7 @@ Priority when sources overlap: correction, then archive, then live.
 
 | Script | Source | Use |
 |---|---|---|
-| `src/fetch_mimit.py` | live files | the daily fetch: validated, idempotent, with a manifest; for cron |
+| `src/fetch_mimit.py` | live files | the daily fetch: validated, idempotent, with a manifest; for cron. Also used by `build_fuel_day.py` (`latest_day`, `fetch_live`), so the daily pipeline downloads live files the same way |
 | `src/ingest.py` | live file, one archived day, or a whole archived quarter (`--quarter`) | exploration and analysis notebooks; `--fvg` / `--provinces` filter |
 | `src/build_fuel_db.py`, `src/backfill_relational.py` | archives, corrections, live | full history; download archives in 4 MiB range requests, 8 connections |
 

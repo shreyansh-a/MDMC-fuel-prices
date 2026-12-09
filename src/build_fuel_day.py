@@ -49,15 +49,12 @@ import requests
 from build_fuel_db import (
     ARCHIVE_URL,
     DATA_DIR,
-    HEADERS,
-    LATEST_URL,
     MEMBER,
     PRICES,
     QC_COLUMNS,
     REJECTED_COLUMNS,
     ROME,
     STATIONS,
-    TIMEOUT,
     Config,
     RawFile,
     _quarter_of,
@@ -74,6 +71,7 @@ from build_fuel_db import (
     sanify_day,
     write_table,
 )
+import fetch_mimit
 from ingest import FVG_PROVINCES
 
 log = logging.getLogger("build_fuel_day")
@@ -122,20 +120,22 @@ def fetch_archive(cfg: Config, dataset: str, day: dt.date) -> tuple[str, bytes] 
 
 
 def fetch_live(cfg: Config, dataset: str, day: dt.date) -> tuple[str, bytes] | None:
-    """Return (source, bytes) of the day's live file, saved or online, or None."""
+    """Return (source, bytes) of the day's live file, saved or online, or None.
+
+    A file not on disk is fetched with src/fetch_mimit.py: retries, validation,
+    saved under data/raw/live/ and recorded in its manifest.
+    """
     saved = live_files(cfg).get((dataset, day))
     if saved is not None:
         return f"live:{saved.relative_to(cfg.data_dir)}", saved.read_bytes()
-    r = requests.get(LATEST_URL.format(dataset=dataset), headers=HEADERS, timeout=TIMEOUT)
-    r.raise_for_status()
-    raw = parse_raw(r.content[:200], dataset, "live", day)
-    if raw.date != day or raw.qc.get("preamble") != "ok":
-        log.info("live %s is not for %s", dataset, day)
+    result = fetch_mimit.fetch_dataset(dataset, cfg.data_dir)
+    fetch_mimit.append_manifest(cfg.data_dir, [result])
+    if result.path is None or result.extraction_date != day.isoformat():
+        log.info("live %s is not for %s (%s: %s)", dataset, day, result.status,
+                 result.detail or result.extraction_date)
         return None
-    dest = cfg.raw_dir / "live" / f"{dataset}-{day:%Y%m%d}.csv"
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_bytes(r.content)
-    return f"live:{dest.relative_to(cfg.data_dir)}", r.content
+    path = cfg.data_dir / result.path
+    return f"live:{path.relative_to(cfg.data_dir)}", path.read_bytes()
 
 
 def fetch_day(cfg: Config, dataset: str, day: dt.date,
@@ -164,16 +164,17 @@ def _corrections(cfg: Config) -> list[Path]:
     return paths
 
 
-def latest_day() -> dt.date:
-    """Return the extraction date of the latest live price file."""
-    r = requests.get(LATEST_URL.format(dataset=PRICES), headers=HEADERS, timeout=TIMEOUT, stream=True)
-    r.raise_for_status()
-    head = next(r.iter_content(chunk_size=200))
-    r.close()
-    raw = parse_raw(head, PRICES, "live", dt.date.today())
-    if raw.qc.get("preamble") == "missing":
-        raise RuntimeError("the live price file has no 'Estrazione del' line")
-    return raw.date
+def latest_day(data_dir: Path = DATA_DIR) -> dt.date:
+    """Return the extraction date of the latest live price file.
+
+    The file is fetched with src/fetch_mimit.py and saved in data/raw/live/, so
+    building the day afterwards does not download it again.
+    """
+    result = fetch_mimit.fetch_dataset(PRICES, data_dir)
+    fetch_mimit.append_manifest(data_dir, [result])
+    if result.extraction_date is None:
+        raise RuntimeError(f"the live price file cannot be used ({result.status}): {result.detail}")
+    return dt.date.fromisoformat(result.extraction_date)
 
 
 def build_day(cfg: Config, day: dt.date, output: Path | None) -> int:
@@ -240,7 +241,7 @@ def main() -> None:
                  frozenset(p.strip().upper() for p in (args.provinces or FVG_PROVINCES)))
     cfg = Config(provinces, args.data_dir)
     try:
-        day = args.date or latest_day()
+        day = args.date or latest_day(args.data_dir)
         build_day(cfg, day, args.output)
     except (RuntimeError, OSError, requests.RequestException) as e:
         raise SystemExit(f"Error: {e}") from None

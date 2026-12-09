@@ -154,7 +154,7 @@ def update_day(
             raise ValueError(f"{from_file}: {len(dates)} extraction dates; choose one with --date")
         day = dt.date.fromisoformat(str(dates[0]))
     else:
-        day = day or latest_day()
+        day = day or latest_day(data_dir)
         suffix = "" if provinces == frozenset(FVG_PROVINCES) else f"-{cfg.scope}"
         path = data_dir / "fuel_prices_days" / f"fuel_prices-{day:%Y%m%d}{suffix}.tsv"
         path.parent.mkdir(parents=True, exist_ok=True)
