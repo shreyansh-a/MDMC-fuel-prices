@@ -167,11 +167,12 @@ def test_wait_gives_up_at_the_deadline(tmp_path: Path, monkeypatch: pytest.Monke
 
 
 def test_summary_is_plain_language(tmp_path: Path) -> None:
-    session = FakeSession(FakeResponse(200, make_file(dt.date(2026, 12, 3), rows=1234)))
+    day = yesterday()  # a fresh file: an older one would be reported as stale
+    session = FakeSession(FakeResponse(200, make_file(day, rows=1234)))
     first = fetch_dataset("prezzo_alle_8", tmp_path, session)
     again = fetch_dataset("prezzo_alle_8", tmp_path, session)
     text = summary([first])
-    assert "Prices of 3 December 2026: downloaded (1,234 rows)" in text and text.endswith("All good.")
+    assert f"Prices of {long_date(day)}: downloaded (1,234 rows)" in text and text.endswith("All good.")
     assert "already on disk" in summary([again])
     down = fetch_dataset("prezzo_alle_8", tmp_path, FakeSession(requests.ConnectionError("x")),
                          retries=0, sleep=no_sleep)

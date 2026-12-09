@@ -15,6 +15,23 @@ Run it once a day, after MIMIT publishes the files (around 08:45 Rome time).
 The live files hold only the latest day, so a missed day of the current
 quarter can only be rebuilt once the quarter is archived.
 
+## Step 0: fetching the live files
+
+[`src/fetch_mimit.py`](../src/fetch_mimit.py) is an optional first step that
+only gets the national live files onto disk (`data/raw/live/`), with retries,
+a freshness check and a manifest of what happened. With `--wait 90` it polls
+until yesterday's files are published, so it can run from cron just before
+`daily_pipeline.py`. It exits with 1 if a file is stale, invalid or
+unreachable, so cron can alert. `daily_pipeline.py` does not need it: it
+reuses the files saved there, and otherwise downloads the live file itself
+(one attempt, no retries).
+
+```
+python src/fetch_mimit.py --wait 90 && python src/daily_pipeline.py
+```
+
+Its tests (`tests/test_fetch_mimit.py`) run offline.
+
 ## Two update rates
 
 | Rate | What | Code | Output |
@@ -53,6 +70,20 @@ linked to the station performance of the same quarter as
 a day uses it. If the database already has it (e.g. from the full build), the
 stored run is kept, so earlier days stay linked to the same ratings. A day
 already loaded is replaced.
+
+## Backfill: the whole history in one run
+
+[`src/backfill_relational.py`](../src/backfill_relational.py) builds the same
+relational database straight from the MIMIT archives, with no TSV files in
+between: archives, then QC and sanification (`build_fuel_db.build_quarter`),
+then `RelationalDB.load_day`, quarter by quarter. It resumes after an
+interruption (partial database `<db>.part`) and replaces an existing database
+only with `--force`. Use `daily_pipeline.py` afterwards to add new days.
+
+```
+python src/backfill_relational.py --jobs 3
+python src/backfill_relational.py --from 2022-10-01 --to 2022-12-31 --db /tmp/try.sqlite --force
+```
 
 ## Columns
 
