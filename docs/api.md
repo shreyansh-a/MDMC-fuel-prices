@@ -307,6 +307,8 @@ Every error is JSON with an `error` message.
 
 ## Implementation
 
+How the Django code is organised: [django_architecture.md](django_architecture.md).
+
 | File | |
 |---|---|
 | [`api/fuelapi/settings.py`](../api/fuelapi/settings.py) | settings from environment variables (below) |
