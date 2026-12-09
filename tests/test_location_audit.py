@@ -1,0 +1,92 @@
+"""Offline checks of src/location_audit.py: address matching, coordinate checks and verdicts.
+No web request.
+
+Usage:
+    python -m pytest tests/test_location_audit.py -v
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+
+import location_audit as la  # noqa: E402
+
+
+def test_same_address_cases_found_by_hand():
+    # Re-registrations with typing errors (stations 59251 and 53346)
+    assert la.same_address("via enrico forti 2 34148", "via forti 2 34148")
+    assert la.same_address("PALMANOVA SS 252 KM 37 SN 34076",
+                           "Statale 252 di Palmanova, Km. 37+160, dir. Gorizia  34076")
+
+
+def test_same_road_is_not_the_same_address():
+    assert not la.same_address("Statale 56 di Gorizia, Km. 24, dir. GORIZIA - 34071",
+                               "56 di Gorizia, Km. 21, ovest 34071")
+    assert not la.same_address("Via Roma 1 33100", "Via Roma 12 33100")
+    assert not la.same_address("Strada senza numero", "Strada senza numero")  # no number to compare
+
+
+def _stations(rows):
+    df = pd.DataFrame(rows, columns=["station_id", "address", "latitude_raw", "longitude_raw"])
+    df["latitude"] = pd.to_numeric(df["latitude_raw"], errors="coerce")
+    df["longitude"] = pd.to_numeric(df["longitude_raw"], errors="coerce")
+    return df
+
+
+def test_basic_checks():
+    st = _stations([
+        (1, "Via A 1", "46.061234", "13.231234"),   # fine
+        (2, "Via B 2", "13.231234", "46.061234"),   # swapped
+        (3, "Via C 3", "", ""),                      # missing
+        (4, "Via D 4", "41.9", "12.5"),              # outside FVG (Rome), few decimals
+        (5, "Via E 5", "46.061235", "13.231235"),   # same point as 1, another address
+    ])
+    r = la.basic_checks(st)
+    assert r[0] == "same point as station 5 (another address)"
+    assert r[1] == "latitude and longitude swapped"
+    assert r[2] == "no coordinates"
+    assert "outside the region" in r[3] and "few decimals" in r[3]
+
+
+def _row(**kw):
+    base = dict(basic="", map_match="none", map_m=np.nan, map_name="", map_lat=np.nan, map_lon=np.nan,
+                map_brand_ok=None, town_ok=None, town_at_point="", municipality="UDINE", former_m=np.nan,
+                former_ids=None, former_lat=np.nan, former_lon=np.nan, moved_m=np.nan)
+    return base | kw
+
+
+def test_verdicts():
+    st = pd.DataFrame([
+        _row(map_match="same ID", map_m=8),                                          # confirmed
+        _row(map_match="nearest", map_m=12, map_brand_ok=True, map_name="Eni", town_ok=True),  # likely ok
+        _row(),                                                                       # check: not mapped
+        _row(town_ok=False, town_at_point="Castions di Strada"),                      # likely wrong
+        _row(map_match="same ID", map_m=900, map_lat=46.1, map_lon=13.3),             # likely wrong + suggestion
+        _row(map_match="former ID", map_m=203, former_ids="9331", former_m=201,       # re-registration typo:
+             former_lat=45.618557, former_lon=13.818380, map_lat=45.61859, map_lon=13.81841),  # map and old record agree
+        _row(map_match="nearest", map_m=17, map_brand_ok=True, town_ok=True, former_ids="61210",  # old record far
+             former_m=2998, former_lat=46.05, former_lon=13.2),                         # but the map supports the point
+        _row(town_ok=False, town_at_point="Castions di Strada", former_ids="34054", former_m=14782,  # 53346
+             former_lat=45.896257, former_lon=13.411049),
+    ])
+    v = la.verdicts(st)
+    assert v["verdict"].tolist() == ["confirmed", "likely ok", "check", "likely wrong", "likely wrong", "likely wrong",
+                                     "likely ok", "likely wrong"]
+    assert v.loc[4, "suggested_lat"] == 46.1 and "OpenStreetMap" in v.loc[4, "suggested_from"]
+    assert v.loc[5, "suggested_from"] == "former MIMIT record 9331 (the map agrees)"
+    assert v.loc[7, "suggested_lat"] == 45.896257
+
+
+def test_last_finished_quarter():
+    import datetime as dt
+
+    assert la.last_finished_quarter(dt.date(2026, 12, 8)) == (2026, 3)
+    assert la.last_finished_quarter(dt.date(2027, 2, 1)) == (2026, 4)
+    assert la.last_finished_quarter(dt.date(2026, 4, 1)) == (2026, 1)
