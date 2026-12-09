@@ -224,3 +224,6 @@ __marimo__/
 
 # Downloaded data (see src/ingest.py)
 data/
+
+# Rendered Graphviz images (sources are docs/*.dot)
+docs/*.png

@@ -1,0 +1,312 @@
+"""Load the MIMIT history into the relational database, straight from the archives.
+
+The same flow as the daily load, for many days at once and with no TSV file in
+between: MIMIT archives -> QC and sanification with the current
+docs/fuel_name_map.csv (src/build_fuel_db.py, `build_quarter`) -> relational
+database (src/build_relational_db.py, `RelationalDB.load_day`).
+
+For every archived quarter, in date order:
+
+1. the two archives are downloaded and sanified into daily parts, in a work
+   folder (data/backfill_work/), by up to --jobs quarters at the same time;
+2. each day is loaded into the database (station versions open on the first
+   day a detail changes);
+3. a finished quarter is rated (performance_run, station_performance), from
+   data/flags/station_flags-YYYYQN-<provinces>.csv if it exists, otherwise from
+   the quarter's own prices; the following days are linked to that run;
+4. the quarter's parts and archives are deleted.
+
+The days of the current quarter, not archived yet, come from the live files and
+correction zips (`build_live`). Sanification reports (qc_files.tsv,
+rejected_rows.tsv, unmapped_fuels.tsv) are written to
+data/backfill_work/qc/<scope>/; fuel names missing from the map are also
+logged as warnings.
+
+The database is written to <db>.part and renamed when complete. If the run is
+interrupted (Ctrl+C, a closed terminal, a crash, a network outage), the next
+run resumes by itself from the <db>.part: the quarters already loaded are
+skipped and a half-loaded quarter is reloaded (a day already loaded is
+replaced). Ctrl+C or SIGTERM stops cleanly after the quarter being loaded.
+An existing database is replaced only with --force, which also discards an
+interrupted run; to add one day, use src/daily_relational_db.py.
+
+Usage:
+    python src/backfill_relational.py                         # FVG, all dates
+    python src/backfill_relational.py --jobs 3                # run it again to resume
+    python src/backfill_relational.py --from 2022-10-01 --to 2022-12-31 --db /tmp/try.sqlite --force
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import logging
+import shutil
+import signal
+import sys
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+import pandas as pd
+
+import station_flags
+from build_fuel_db import (
+    DATA_DIR,
+    FVG_PROVINCES,
+    HEADER,
+    OUT_COLUMNS,
+    ROME,
+    Config,
+    _marker,
+    _part_path,
+    _quarter_days,
+    _quarter_of,
+    build_live,
+    build_quarter,
+    download_corrections,
+    index_corrections,
+    load_fuel_map,
+    quarters,
+    short_source,
+)
+from build_relational_db import (
+    FLAT_COLUMNS,
+    RelationalDB,
+    _parse_label,
+    connect,
+    create_schema,
+    db_path,
+    quarter_flags,
+    quarter_label,
+)
+from daily_pipeline import FLAGS_DIR, previous_quarter
+
+log = logging.getLogger("backfill_relational")
+
+WORK_SUBDIR = "backfill_work"
+
+
+def read_part(path: Path) -> pd.DataFrame:
+    """Read a daily part of src/build_fuel_db.py (gzip TSV without header) as a flat table."""
+    try:
+        df = pd.read_csv(path, sep="\t", header=None, names=[HEADER[c] for c in OUT_COLUMNS],
+                         dtype=str, keep_default_na=False, quoting=3)
+    except pd.errors.EmptyDataError:
+        return pd.DataFrame(columns=FLAT_COLUMNS)
+    for column in ("source_prices", "source_registry"):
+        df[column] = df[column].map(short_source)
+    return df[FLAT_COLUMNS]
+
+
+def _prepare_work_dir(cfg: Config, data_dir: Path) -> None:
+    """Copy the live files and correction zips already on disk into the work folder."""
+    for sub in ("live", "corrections"):
+        source, target = data_dir / "raw" / sub, cfg.raw_dir / sub
+        if source.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+            for path in source.iterdir():
+                if path.is_file() and not (target / path.name).exists():
+                    shutil.copy2(path, target / path.name)
+
+
+def _quarter_parts(cfg: Config, days: list[dt.date]) -> list[Path]:
+    return [p for p in (_part_path(cfg, d) for d in days) if p.exists()]
+
+
+def _drop_parts(cfg: Config, parts: list[Path], unit: str) -> None:
+    for part in parts:
+        part.unlink(missing_ok=True)
+    _marker(cfg, unit).unlink(missing_ok=True)
+
+
+class Loader:
+    """Loads sanified days into the database and rates the quarters that finish."""
+
+    def __init__(self, db: Path, provinces: frozenset[str] | None, flags_dir: Path,
+                 force: bool = False) -> None:
+        self.final, self.provinces, self.flags_dir = db, provinces, flags_dir
+        self.tmp = db.with_name(db.name + ".part")
+        self.resumed = self.tmp.exists() and not force
+        if not self.resumed:
+            self.tmp.unlink(missing_ok=True)
+        db.parent.mkdir(parents=True, exist_ok=True)
+        self.conn = connect(self.tmp)
+        self.conn.execute("PRAGMA synchronous = NORMAL")  # a crash must not lose committed days
+        self.conn.execute("PRAGMA journal_mode = WAL")  # and must not corrupt the file
+        if not self.resumed:
+            create_schema(self.conn)
+        self.rdb = RelationalDB(self.conn, Config(provinces).scope)
+        self.rdb.add_fuel_map(load_fuel_map())
+        self.current = station_flags.quarter_label(*_quarter_of(dt.datetime.now(ROME).date()))
+        self.previous: tuple[str, pd.DataFrame] | None = None
+        self.rows = 0
+
+    def complete(self, year: int, quarter: int) -> bool:
+        """True if the quarter was fully loaded and rated by an earlier run."""
+        return self.rdb.run_id(station_flags.quarter_label(year, quarter)) is not None
+
+    def load_days(self, parts: list[Path], rate: bool) -> int:
+        """Load the days of `parts` (one quarter, in date order); rate the quarter if `rate`."""
+        frames = [df for df in (read_part(p) for p in parts) if not df.empty]
+        if not frames:
+            return 0
+        table = pd.concat(frames, ignore_index=True)
+        label = quarter_label(table["extraction_date"].iat[0])
+        run = self.rdb.latest_run_before(label)
+        for _, day in table.groupby("extraction_date", sort=True):
+            self.rows += self.rdb.load_day(day, run[0] if run else None)
+        if rate and label < self.current:
+            prev_label = station_flags.quarter_label(*previous_quarter(*_parse_label(label)))
+            band = (self.previous[1] if self.previous and self.previous[0] == prev_label
+                    else self.rdb.run_flags(prev_label))  # after a resume: from the database
+            flags, source = quarter_flags(table, label, self.provinces, self.flags_dir, band)
+            self.rdb.add_run(label, flags, source)
+            self.previous = (label, flags)
+        return len(table)
+
+    def finish(self) -> None:
+        """Seal the database: the .part becomes the final file."""
+        self.conn.execute("PRAGMA optimize")
+        self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        self.conn.execute("PRAGMA journal_mode = DELETE")
+        self.conn.close()
+        for extra in ("-wal", "-shm"):
+            Path(str(self.tmp) + extra).unlink(missing_ok=True)
+        self.tmp.replace(self.final)
+
+    def suspend(self) -> None:
+        """Close the .part as it is: the next run resumes from it."""
+        self.conn.close()
+
+
+def merge_qc(cfg: Config) -> Path | None:
+    """Join the per-unit QC parts into qc_files.tsv, rejected_rows.tsv and unmapped_fuels.tsv."""
+    names = {"files": "qc_files.tsv", "rejected": "rejected_rows.tsv", "unmapped": "unmapped_fuels.tsv"}
+    unmapped = None
+    for kind, name in names.items():
+        frames = [pd.read_csv(p, sep="\t", dtype=str, keep_default_na=False)
+                  for p in sorted((cfg.qc_dir / "parts").glob(f"*.{kind}.tsv"))]
+        frames = [f for f in frames if not f.empty]
+        target = cfg.qc_dir / name
+        if not frames:
+            target.unlink(missing_ok=True)
+            continue
+        table = pd.concat(frames, ignore_index=True).sort_values("extraction_date", kind="stable")
+        table.to_csv(target, sep="\t", index=False)
+        if kind == "unmapped":
+            unmapped = target
+            names_seen = table["descCarburante"].value_counts()
+            log.warning("fuel names missing from docs/fuel_name_map.csv: %s (rows listed in %s)",
+                        ", ".join(f"{n!r} ({c})" for n, c in names_seen.items()), target)
+    return unmapped
+
+
+def backfill(provinces: frozenset[str] | None, db: Path, data_dir: Path, flags_dir: Path,
+             start: dt.date, end: dt.date, jobs: int = 1, force: bool = False) -> int | None:
+    """Build the database from the archives and live files; resume an interrupted run.
+
+    Return the number of price rows in the database, or None if the run was stopped
+    (the next run resumes it).
+    """
+    if db.exists() and not force:
+        raise FileExistsError(f"{db} exists: use --force to rebuild it, "
+                              "or src/daily_relational_db.py to add days")
+    cfg = Config(provinces, data_dir / WORK_SUBDIR, keep_raw=False, force=True)
+    _prepare_work_dir(cfg, data_dir)
+    corrections = index_corrections(download_corrections(cfg))
+    loader = Loader(db, provinces, flags_dir, force)
+    archived = quarters(start, end)
+    todo = [q for q in archived if not (loader.resumed and loader.complete(*q))]
+    if loader.resumed:
+        log.info("resuming %s: %d of %d quarters already loaded", loader.tmp, len(archived) - len(todo),
+                 len(archived))
+    log.info("scope %s: %d archived quarters to load into %s", cfg.scope, len(todo), db)
+    pending = {_quarter_of(dt.datetime.now(ROME).date())}
+
+    stop = {"requested": False}
+
+    def request_stop(signum: int, frame: object) -> None:
+        if stop["requested"]:
+            raise KeyboardInterrupt  # second request: leave now; the next run still resumes
+        log.warning("stop requested: finishing the quarter being loaded, then the next run resumes "
+                    "(repeat to leave at once)")
+        stop["requested"] = True
+
+    signal.signal(signal.SIGINT, request_stop)
+    signal.signal(signal.SIGTERM, request_stop)
+
+    try:
+        with ProcessPoolExecutor(max_workers=jobs) as pool:
+            futures = [(q, pool.submit(build_quarter, cfg, q[0], q[1], corrections)) for q in todo]
+            for (year, quarter), future in futures:  # in date order, while later quarters build
+                if stop["requested"]:
+                    break
+                result = future.result()
+                if result.endswith("not archived yet"):
+                    pending.add((year, quarter))
+                    log.info(result)
+                    continue
+                unit = f"{year}_{quarter}"
+                parts = _quarter_parts(cfg, _quarter_days(year, quarter))
+                rows = loader.load_days(parts, rate=True)
+                _drop_parts(cfg, parts, unit)
+                log.info("%s -> database: %d rows (%s)", unit, rows, result.split(": ", 1)[-1])
+            if stop["requested"]:
+                for _, future in futures:
+                    future.cancel()
+        if stop["requested"]:
+            loader.suspend()
+            log.info("stopped: run the same command again to resume from %s", loader.tmp)
+            return None
+
+        for line in build_live(cfg, corrections, start, end, pending):
+            log.info(line)
+        live_parts: list[Path] = []
+        for year, quarter in sorted(pending):
+            days = [d for d in _quarter_days(year, quarter) if start <= d <= end]
+            parts = _quarter_parts(cfg, days)
+            if parts:
+                live_parts += parts
+                log.info("%d_%d (not archived): %d days from live files and corrections, %d rows",
+                         year, quarter, len(parts), loader.load_days(parts, rate=False))
+        _drop_parts(cfg, live_parts, "live")
+        merge_qc(cfg)
+        total = loader.conn.execute("SELECT count(*) FROM fuel_price").fetchone()[0]
+        loader.finish()
+    except BaseException:
+        loader.suspend()  # whatever went wrong, what is loaded stays and the next run resumes
+        raise
+    log.info("%s: %d price rows", db, total)
+    return total
+
+
+def main() -> None:
+    """Command-line entry point."""
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--provinces", nargs="+", metavar="CODE",
+                       help=f"stations in these provinces (default: FVG, {' '.join(FVG_PROVINCES)})")
+    scope.add_argument("--national", action="store_true", help="every station in Italy")
+    parser.add_argument("--from", dest="start", type=dt.date.fromisoformat,
+                        default=dt.date(2015, 1, 1),
+                        help="first extraction date to load")
+    parser.add_argument("--to", dest="end", type=dt.date.fromisoformat, default=dt.date(2100, 1, 1),
+                        help="last extraction date to load")
+    parser.add_argument("--jobs", type=int, default=1, help="quarters downloaded and sanified at once")
+    parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
+    parser.add_argument("--flags-dir", type=Path, default=FLAGS_DIR)
+    parser.add_argument("--db", type=Path, default=None, help="default: <data-dir>/fuel_prices_relational.sqlite")
+    parser.add_argument("--force", action="store_true",
+                        help="replace an existing database and discard an interrupted run")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    provinces = None if args.national else frozenset(args.provinces or FVG_PROVINCES)
+    try:
+        backfill(provinces, args.db or db_path(args.data_dir, provinces), args.data_dir,
+                 args.flags_dir, args.start, args.end, args.jobs, args.force)
+    except FileExistsError as e:
+        sys.exit(str(e))
+
+
+if __name__ == "__main__":
+    main()
