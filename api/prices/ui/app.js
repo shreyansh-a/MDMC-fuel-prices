@@ -3,6 +3,10 @@
  * Reads only the JSON API (docs/api.md). The state is kept in the URL fragment, e.g.
  *   /#date=2026-07-15&fuel=B7&service=self&at=45.6495,13.7768,5&station=46821
  * so that a view can be bookmarked or shared. No build step: plain JavaScript and Leaflet.
+ * Around a point, every new position (a click, the browser's location as it changes)
+ * also asks /api/optimal for the best stations by price and driving distance, and the
+ * route to the best one (or to the station selected) is drawn on the map. The address
+ * bar suggests places as you type (/api/geocode) and searches around the one chosen.
  */
 "use strict";
 
@@ -11,6 +15,15 @@
   const LIST_LIMIT = 100;            // rows of the list; the map shows every station
   const HISTORY_DAYS = 90;
   const STALE_DAYS = 7;              // as the station ratings (docs/station_flags.md)
+  const OPTIMAL_LIMIT = 5;           // best stations listed, and their routes drawn
+  const MAX_OPTIMAL_KM = 25;         // as MAX_OPTIMAL_RADIUS_KM of the API
+  const FOLLOW_MIN_KM = 0.2;         // a followed location searches again after moving this far
+  const SUGGEST_DELAY_MS = 300;      // pause in the typing before asking for suggestions
+  const SUGGEST_MIN_CHARS = 3;
+  const SUGGEST_LIMIT = 6;
+  const ROUTE_COLOUR = "#7b2cbf";    // apart from the price colours, blue to red
+  const PREFER_TEXT = {"0.8": "cheapest, even a bit farther", "0.5": "price and distance balanced",
+                       "0.2": "closest, even a bit dearer"};
   // colour scale, cheap to expensive; the same stops as .legend .bar in app.css
   const RAMP = [[44, 123, 182], [171, 217, 233], [255, 255, 191], [253, 174, 97], [215, 25, 28]];
   const SERIES_COLOURS = ["#1f5fa8", "#d7191c", "#2b8a3e", "#7b3fa0", "#e8590c", "#5c4033"];
@@ -26,13 +39,15 @@
   const $ = (id) => document.getElementById(id);
   const state = {
     days: [], fuels: [], date: null, fuel: "E5", service: "self",
-    reliable: false, suspect: false, mode: "view", radius: 5,
+    reliable: false, suspect: false, mode: "view", radius: 5, prefer: 0.5,
     area: null,        // null (everywhere), {bbox: [minLon, minLat, maxLon, maxLat]} or {at: [lat, lon, km]}
     station: null,
   };
-  let map, markers, circle, ring, searchHere;
+  let map, markers, circle, ring, searchHere, routes;
   let data = null, rows = [], scale = null;
-  let pricesSeq = 0, stationSeq = 0;
+  let optimal = null, routeStation = null, watchId = null;
+  let pricesSeq = 0, stationSeq = 0, optimalSeq = 0;
+  let suggestions = [], activeSuggestion = -1, suggestTimer = null, suggestSeq = 0;
 
   // ------------------------------------------------------------------ helpers
 
@@ -95,6 +110,14 @@
     return values.length === count && values.every(Number.isFinite) ? values : null;
   }
 
+  /** Great-circle distance in km. */
+  function distanceKm(lat1, lon1, lat2, lon2) {
+    const rad = Math.PI / 180;
+    const a = Math.sin((lat2 - lat1) * rad / 2) ** 2 +
+      Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin((lon2 - lon1) * rad / 2) ** 2;
+    return 2 * 6371.0088 * Math.asin(Math.sqrt(a));
+  }
+
   function stationTitle(p) {
     const name = p.station_name && !/^\d+$/.test(p.station_name) ? p.station_name : null;
     return [p.brand, name].filter(Boolean).join(" · ") || `Station ${p.station_id}`;
@@ -122,6 +145,7 @@
     state.area = bbox ? {bbox} : at ? {at} : null;
     if (at) { state.mode = "point"; state.radius = at[2]; }
     state.station = Number(p.get("station")) || null;
+    if (PREFER_TEXT[p.get("prefer")]) state.prefer = Number(p.get("prefer"));
   }
 
   function writeHash() {
@@ -137,6 +161,7 @@
       p.set("at", [lat.toFixed(5), lon.toFixed(5), km].join(","));
     }
     if (state.station) p.set("station", state.station);
+    if (state.prefer !== 0.5) p.set("prefer", state.prefer);
     history.replaceState(null, "", "#" + p.toString().replaceAll("%2C", ","));
   }
 
@@ -170,6 +195,7 @@
     }
     $("reliable").checked = state.reliable;
     $("suspect").checked = state.suspect;
+    $("prefer").value = String(state.prefer);
     showMode();
     updateDayButtons();
   }
@@ -177,6 +203,7 @@
   function showMode() {
     const point = state.mode === "point";
     $("point-options").hidden = !point;
+    $("prefer-options").hidden = !point;
     $("area-hint").textContent = point
       ? "Click the map to choose the centre."
       : "Move the map, then press “Search this area”.";
@@ -214,6 +241,7 @@
         state.mode = input.value;
         showMode();
         if (state.mode === "view") {
+          stopFollowing();
           clearCircle();
           searchArea();
         } else if (!(state.area && state.area.at)) {
@@ -225,7 +253,12 @@
       state.radius = Number($("radius").value);
       if (state.area && state.area.at) setPoint(state.area.at[0], state.area.at[1]);
     });
-    $("locate").addEventListener("click", locate);
+    $("locate").addEventListener("click", () => (watchId === null ? follow() : stopFollowing()));
+    $("prefer").addEventListener("change", () => {
+      state.prefer = Number($("prefer").value);
+      writeHash();
+      if (state.area && state.area.at) findOptimal();
+    });
   }
 
   /** Filters that change the prices shown: the list, the map and the station's chart. */
@@ -240,6 +273,9 @@
     const tiles = document.body.dataset;
     map = L.map("map", {preferCanvas: true}).setView([42.5, 12.5], 6);
     L.tileLayer(tiles.tileUrl, {maxZoom: 19, attribution: tiles.tileAttribution}).addTo(map);
+    // routes under the station dots: their own pane, so their own canvas
+    map.createPane("routes").style.zIndex = 390;
+    routes = L.layerGroup().addTo(map);
     markers = L.layerGroup().addTo(map);
 
     const SearchHere = L.Control.extend({
@@ -257,7 +293,10 @@
       if (!moving && state.mode === "view") searchHere.getContainer().hidden = false;
     });
     map.on("click", (e) => {
-      if (state.mode === "point") setPoint(e.latlng.lat, e.latlng.lng);
+      if (state.mode !== "point") return;
+      stopFollowing();  // a place chosen by hand replaces the followed location
+      $("address").value = "";
+      setPoint(e.latlng.lat, e.latlng.lng);
     });
   }
 
@@ -276,13 +315,15 @@
     search();
   }
 
-  function setPoint(lat, lon) {
+  /** A new centre for the search: the prices around it and the best stations by road. */
+  function setPoint(lat, lon, {fit = true} = {}) {
     state.mode = "point";
     document.querySelector("input[name=mode][value=point]").checked = true;
     showMode();
     state.area = {at: [lat, lon, state.radius]};
     drawCircle();
-    moveMap(() => map.fitBounds(circle.getBounds(), {animate: false, padding: [20, 20]}));
+    if (fit) moveMap(() => map.fitBounds(circle.getBounds(), {animate: false, padding: [20, 20]}));
+    else if (!map.getBounds().contains([lat, lon])) moveMap(() => map.panTo([lat, lon], {animate: false}));
     search();
   }
 
@@ -298,16 +339,240 @@
     circle = null;
   }
 
-  function locate() {
+  /** Follow the browser's location: search around it, again whenever it moves FOLLOW_MIN_KM. */
+  function follow() {
     if (!navigator.geolocation) {
       message("This browser cannot share its location.", "error");
       return;
     }
     message("Finding your location…");
-    navigator.geolocation.getCurrentPosition(
-      (pos) => { message(""); setPoint(pos.coords.latitude, pos.coords.longitude); },
-      (err) => message(`Location not available: ${err.message}`, "error"),
-      {enableHighAccuracy: false, timeout: 10000, maximumAge: 300000});
+    $("address").value = "";
+    let first = true;
+    watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        const {latitude: lat, longitude: lon} = pos.coords;
+        const at = state.area && state.area.at;
+        if (!first && at && distanceKm(at[0], at[1], lat, lon) < FOLLOW_MIN_KM) return;
+        if (first) message("");
+        setPoint(lat, lon, {fit: first});
+        first = false;
+      },
+      (err) => {  // only a refusal ends the following; a slow or lost fix may come back
+        if (err.code === err.PERMISSION_DENIED) {
+          stopFollowing();
+          message(`Location not available: ${err.message || "permission denied"}`, "error");
+        } else if (first) {
+          message("Still looking for your location…");
+        }
+      },
+      {enableHighAccuracy: true, maximumAge: 30000});
+    $("locate").textContent = "Stop following";
+    $("locate").setAttribute("aria-pressed", "true");
+  }
+
+  function stopFollowing() {
+    if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+    watchId = null;
+    $("locate").textContent = "Use my location";
+    $("locate").setAttribute("aria-pressed", "false");
+  }
+
+  // ------------------------------------------------------------ address bar
+
+  /** Suggestions while typing (after a pause), arrows and Enter to choose, Escape to close. */
+  function bindSearch() {
+    const input = $("address");
+    input.addEventListener("input", () => {
+      clearTimeout(suggestTimer);
+      const query = input.value.trim();
+      if (query.length < SUGGEST_MIN_CHARS) {
+        suggestSeq++;
+        showSuggestions([]);
+        return;
+      }
+      suggestTimer = setTimeout(() => suggest(query), SUGGEST_DELAY_MS);
+    });
+    input.addEventListener("keydown", (e) => {
+      const query = input.value.trim();
+      if ((e.key === "ArrowDown" || e.key === "ArrowUp") && suggestions.length) {
+        e.preventDefault();
+        const step = e.key === "ArrowDown" ? 1 : -1;
+        setActiveSuggestion((activeSuggestion + step + suggestions.length) % suggestions.length);
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        if (suggestions.length) chooseSuggestion(suggestions[Math.max(activeSuggestion, 0)]);
+        else if (query.length >= SUGGEST_MIN_CHARS) {
+          clearTimeout(suggestTimer);
+          suggest(query, true);  // Enter before the suggestions came: one search, take the first
+        }
+      } else if (e.key === "Escape") {
+        showSuggestions([]);
+      }
+    });
+    input.addEventListener("blur", () => showSuggestions([]));
+  }
+
+  /** Suggestions while typing; with `final` (Enter), one search whose first place is taken. */
+  async function suggest(query, final = false) {
+    const seq = ++suggestSeq;
+    const centre = map.getCenter();  // nearer places first
+    if (final) showSuggestions([], "Searching…");
+    try {
+      const result = await getJSON("geocode", {q: query, limit: SUGGEST_LIMIT, final: final ? "true" : "",
+                                               lat: centre.lat.toFixed(3), lon: centre.lng.toFixed(3)});
+      if (seq !== suggestSeq) return;
+      if (final && result.results.length) chooseSuggestion(result.results[0]);
+      else showSuggestions(result.results, "No place found in Italy.");
+    } catch (error) {
+      if (seq !== suggestSeq) return;
+      showSuggestions([], final ? error.message : "No suggestions right now: press Enter to search.");
+    }
+  }
+
+  /** The suggestions list; `empty` is shown when there are none (nothing shown without it). */
+  function showSuggestions(results, empty = "") {
+    suggestions = results;
+    activeSuggestion = -1;
+    const items = results.map((r, i) => el("li", {
+      id: `suggestion-${i}`, role: "option", "aria-selected": "false",
+      // mousedown, not click: it comes before the input's blur, which closes the list
+      onmousedown: (e) => { e.preventDefault(); chooseSuggestion(r); },
+    }, el("span", {class: "name"}, r.name), r.detail ? el("span", {class: "sub"}, r.detail) : null));
+    if (!results.length && empty) items.push(el("li", {class: "empty", role: "presentation"}, empty));
+    const list = $("suggestions");
+    list.replaceChildren(...items);
+    list.hidden = !items.length;
+    $("address").setAttribute("aria-expanded", String(Boolean(results.length)));
+    $("address").removeAttribute("aria-activedescendant");
+  }
+
+  function setActiveSuggestion(i) {
+    activeSuggestion = i;
+    [...$("suggestions").children].forEach((li, k) => {
+      li.classList.toggle("active", k === i);
+      li.setAttribute("aria-selected", String(k === i));
+    });
+    $("address").setAttribute("aria-activedescendant", `suggestion-${i}`);
+    $(`suggestion-${i}`).scrollIntoView({block: "nearest"});
+  }
+
+  /** Search around the place chosen: the prices, the best stations and their routes. */
+  function chooseSuggestion(place) {
+    clearTimeout(suggestTimer);
+    suggestSeq++;
+    $("address").value = place.label;
+    showSuggestions([]);
+    stopFollowing();
+    setPoint(place.lat, place.lon);
+  }
+
+  // ------------------------------------------------------- optimal stations
+
+  /** The best stations around the point by price and driving distance (/api/optimal). */
+  async function findOptimal() {
+    const [lat, lon, km] = state.area.at;
+    const seq = ++optimalSeq;
+    const box = $("optimal");
+    const head = el("h2", {}, "Best by price and distance");
+    box.hidden = false;
+    if (km > MAX_OPTIMAL_KM) {
+      optimal = null;
+      drawRoutes();
+      box.replaceChildren(head, el("p", {class: "muted"},
+        `Routes are found within ${MAX_OPTIMAL_KM} km: choose a smaller radius.`));
+      return;
+    }
+    box.replaceChildren(head, el("p", {class: "muted"}, "Finding the routes…"));
+    try {
+      const result = await getJSON("optimal", {
+        lat, lon, radius_km: km, date: state.date, fuel: state.fuel, service: state.service,
+        reliable: state.reliable ? "true" : "", price_weight: state.prefer, routes: OPTIMAL_LIMIT});
+      if (seq !== optimalSeq) return;
+      optimal = result;
+      routeStation = hasRoute(state.station) ? state.station : result.best;
+      renderOptimal();
+      drawRoutes();
+    } catch (error) {
+      if (seq !== optimalSeq) return;
+      optimal = null;
+      drawRoutes();
+      box.replaceChildren(head, el("p", {class: "flag"}, `Routes not available: ${error.message}`));
+    }
+  }
+
+  function clearOptimal() {
+    optimalSeq++;
+    optimal = null;
+    routeStation = null;
+    drawRoutes();
+    $("optimal").hidden = true;
+  }
+
+  /** Whether station `id` is among the best listed, which come with their route. */
+  function hasRoute(id) {
+    return Boolean(optimal && optimal.stations.slice(0, OPTIMAL_LIMIT)
+      .some((s) => s.station_id === id && s.route));
+  }
+
+  /** Show the route to station `id` if it is among the best, else the route to the best one. */
+  function selectRoute(id) {
+    if (!optimal) return;
+    const next = hasRoute(id) ? id : optimal.best;
+    if (next === routeStation) return;
+    routeStation = next;
+    renderOptimal();
+    drawRoutes();
+  }
+
+  function renderOptimal() {
+    const shown = optimal.stations.slice(0, OPTIMAL_LIMIT);
+    const parts = [
+      el("h2", {}, "Best by price and distance"),
+      el("p", {class: "muted"}, optimal.count
+        ? `${optimal.count} stations reachable by road within ${optimal.radius_km} km; ` +
+          `${PREFER_TEXT[String(optimal.price_weight)] || `price weight ${optimal.price_weight}`}.`
+        : `No station reachable by road within ${optimal.radius_km} km for this fuel.`),
+    ];
+    if (shown.length) {
+      parts.push(el("ol", {class: "optimal-list"}, shown.map((s, i) => el("li",
+        {"data-id": s.station_id, class: s.station_id === routeStation ? "selected" : null},
+        el("button", {type: "button", onclick: () => showStation(s.station_id, false),
+                      title: "Show the route and the station"},
+          el("span", {class: "price"}, formatPrice(s.price)),
+          el("span", {}, stationTitle(s), s.rating && s.rating.untrustworthy ? " ⚠" : "",
+             i === 0 ? el("span", {class: "badge"}, "best") : null),
+          el("span", {class: "sub"},
+             `${s.drive_km.toFixed(1)} km, ${Math.max(1, Math.round(s.drive_min))} min by road · ` +
+             `${s.fuel}${s.self_service ? " self" : " attended"}`))))));
+    }
+    $("optimal").replaceChildren(...parts);
+  }
+
+  /** The routes of the stations listed, faint, and the route chosen on top, highlighted. */
+  function drawRoutes() {
+    routes.clearLayers();
+    if (!optimal || !optimal.stations.length) return;
+    const latlngs = (s) => s.route.coordinates.map(([x, y]) => [y, x]);
+    const shown = optimal.stations.slice(0, OPTIMAL_LIMIT);
+    for (const s of shown) {
+      if (s.station_id === routeStation || !s.route) continue;
+      L.polyline(latlngs(s), {pane: "routes", color: ROUTE_COLOUR, weight: 3, opacity: 0.25,
+                              interactive: false}).addTo(routes);
+    }
+    const chosen = shown.find((s) => s.station_id === routeStation && s.route);
+    if (chosen) {
+      const line = latlngs(chosen);
+      L.polyline(line, {pane: "routes", color: "#fff", weight: 9, opacity: 0.9, interactive: false})
+        .addTo(routes);
+      L.polyline(line, {pane: "routes", color: ROUTE_COLOUR, weight: 5, opacity: 0.95,
+                        bubblingMouseEvents: false})
+        .bindTooltip(el("span", {}, `${chosen.drive_km.toFixed(1)} km, ` +
+          `${Math.max(1, Math.round(chosen.drive_min))} min by road to ${stationTitle(chosen)}`), {sticky: true})
+        .addTo(routes);
+    }
+    const [lon, lat] = optimal.origin.coordinates;
+    L.circleMarker([lat, lon], {pane: "routes", radius: 6, color: "#fff", weight: 2, fillColor: "#111",
+                                fillOpacity: 1, interactive: false}).addTo(routes);
   }
 
   // ----------------------------------------------------------------- prices
@@ -319,6 +584,8 @@
     if (state.area && state.area.at) [params.lat, params.lon, params.radius_km] = state.area.at;
     const seq = ++pricesSeq;
     writeHash();
+    if (state.area && state.area.at) findOptimal();
+    else clearOptimal();
     busy(true);
     try {
       const result = await getJSON("prices", params);
@@ -449,6 +716,7 @@
   function highlight(id, pan, fallback) {
     if (ring) ring.remove();
     ring = null;
+    selectRoute(id);
     for (const li of $("list").children) li.classList.toggle("selected", Number(li.dataset.id) === id);
     if (!id) return;
     const row = rows.find((r) => r.feature.id === id);
@@ -607,6 +875,7 @@
   async function start() {
     initMap();
     bindForm();
+    bindSearch();
     readHash();
     busy(true);
     let dates, fuels;

@@ -6,6 +6,8 @@
 /api/prices                      prices of a day as GeoJSON, one feature per station
 /api/stations/<id>               a station on a day: details, prices with quality flags, rating
 /api/stations/<id>/prices        a station's prices over a period
+/api/optimal                     around a point: the best stations by price and driving distance, with routes
+/api/geocode                     address suggestions while typing, for the map's search bar
 """
 
 from __future__ import annotations
@@ -20,12 +22,16 @@ from django.http import HttpRequest, JsonResponse
 from django.utils.cache import patch_cache_control
 from django.views.decorators.http import require_GET
 
-from . import queries
+from . import geocode, queries, routing
 from .models import DailyDetail, FuelStandard, Station, StationVersion
 
 log = logging.getLogger(__name__)
 
 MAX_RADIUS_KM = 200
+MAX_OPTIMAL_RADIUS_KM = 25  # the route search grows with the radius (src/optimal_station.py)
+DEFAULT_OPTIMAL_RADIUS_KM = 5
+DEFAULT_ROUTES = 5  # routes returned, best stations first
+MAX_ROUTES = 100
 MAX_HISTORY_DAYS = 400
 DEFAULT_HISTORY_DAYS = 90
 CACHE_SECONDS = 300  # the data changes once a day
@@ -58,6 +64,8 @@ def api(view: Callable) -> Callable:
         except DatabaseError:
             log.exception("database error")
             return JsonResponse({"error": "database unavailable"}, status=503)
+        except (routing.RoadMapUnavailable, geocode.GeocoderUnavailable) as e:
+            return JsonResponse({"error": str(e)}, status=503)
         patch_cache_control(response, public=True, max_age=CACHE_SECONDS)
         return response
 
@@ -244,6 +252,76 @@ def prices(request: HttpRequest) -> dict:
                   "by_fuel": {code: queries.price_stats(v) for code, v in sorted(by_standard.items())}},
         "features": list(features.values()),
     }
+
+
+@api
+def optimal(request: HttpRequest) -> dict:
+    """The stations worth driving to from a point: within radius_km in a straight line,
+    reachable by road, ranked by a trade-off of price and driving distance
+    (src/optimal_station.py), the best ones with their route as a GeoJSON LineString.
+
+    Parameters: lat and lon (required), radius_km (default 5, at most 25), date
+    (default latest), fuel, service (self|attended), reliable, price_weight (0-1,
+    default 0.5: 1 ranks by price only, 0 by distance only), routes (how many of
+    the best stations get their route, default 5, at most 100). Suspect prices are
+    left out. A station is ranked once per fuel class, with its cheapest price.
+    """
+    lat, lon = _number(request, "lat"), _number(request, "lon")
+    if lat is None or lon is None:
+        raise BadRequest("lat and lon are required")
+    radius = _number(request, "radius_km")
+    radius = DEFAULT_OPTIMAL_RADIUS_KM if radius is None else radius
+    weight = _number(request, "price_weight")
+    weight = 0.5 if weight is None else weight
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        raise BadRequest("lat or lon out of range")
+    if not 0 < radius <= MAX_OPTIMAL_RADIUS_KM:
+        raise BadRequest(f"radius_km: expected more than 0 and at most {MAX_OPTIMAL_RADIUS_KM}")
+    if not 0 <= weight <= 1:
+        raise BadRequest("price_weight: expected a number from 0 to 1")
+    routes = _number(request, "routes")
+    routes = DEFAULT_ROUTES if routes is None else routes
+    if not (routes == int(routes) and 0 <= routes <= MAX_ROUTES):
+        raise BadRequest(f"routes: expected a whole number from 0 to {MAX_ROUTES}")
+    day = _loaded_day(request)
+    standards, service, reliable = _standards(request), _service(request), _flag(request, "reliable")
+    rows = [r for r in queries.day_prices(day, standards, service, queries.Circle(lat, lon, radius), reliable)
+            if not r["suspect"]]
+    found = routing.optimal(rows, lat, lon, radius, weight, int(routes))
+    return {
+        "date": day.isoformat(),
+        "origin": {"type": "Point", "coordinates": [lon, lat]},
+        "radius_km": radius,
+        "price_weight": weight,
+        "filters": {"fuel": standards, "service": request.GET.get("service") or None, "reliable": reliable},
+        "count": len(found),
+        "best": found[0]["station_id"] if found else None,
+        "stations": found,
+    }
+
+
+@api
+def geocode_view(request: HttpRequest) -> dict:
+    """Addresses and places in Italy matching `q` (at least 3 characters): where the user
+    is, for the search bar of the map. Parameters: q, limit (1-10, default 5), lat and lon
+    (optional: nearer places first), final (true: the search of Enter, from Nominatim; else
+    suggestions while typing, from Photon). See api/prices/geocode.py.
+    """
+    query = " ".join(request.GET.get("q", "").split())
+    if not geocode.MIN_CHARS <= len(query) <= geocode.MAX_CHARS:
+        raise BadRequest(f"q: expected {geocode.MIN_CHARS} to {geocode.MAX_CHARS} characters")
+    limit = _number(request, "limit")
+    limit = 5 if limit is None else limit
+    if not (limit == int(limit) and 1 <= limit <= geocode.MAX_RESULTS):
+        raise BadRequest(f"limit: expected a whole number from 1 to {geocode.MAX_RESULTS}")
+    lat, lon = _number(request, "lat"), _number(request, "lon")
+    if (lat is None) != (lon is None):
+        raise BadRequest("give both lat and lon, or neither")
+    if lat is not None and not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        raise BadRequest("lat or lon out of range")
+    if _flag(request, "final"):
+        return {"query": query, "results": geocode.search(query, int(limit))}
+    return {"query": query, "results": geocode.suggest(query, int(limit), lat, lon)}
 
 
 @api

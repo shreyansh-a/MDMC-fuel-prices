@@ -13,6 +13,13 @@ every query in a read-only transaction. Variables:
   FUEL_PRICES_UI_TILE_URL        map tiles of the web page, a Leaflet URL template
                                  (default: OpenStreetMap, https://tile.openstreetmap.org/{z}/{x}/{y}.png)
   FUEL_PRICES_UI_TILE_ATTRIBUTION  credit shown on the map (default: OpenStreetMap's)
+  FUEL_PRICES_GEOCODER_URL       address suggestions of /api/geocode, a Photon API
+                                 (default: https://photon.komoot.io/api/)
+  FUEL_PRICES_GEOCODER_BBOX      area searched, min_lon,min_lat,max_lon,max_lat (default: Italy)
+  FUEL_PRICES_NOMINATIM_URL      search of Enter in the address bar
+                                 (default: https://nominatim.openstreetmap.org/search)
+  FUEL_PRICES_ROAD_GRAPH         road network of /api/optimal (default: data/osm/fvg_drive.graphml
+                                 of the repository, written by `python src/optimal_station.py download-map`)
 """
 
 import os
@@ -76,6 +83,10 @@ UI_TILE_URL = _env("UI_TILE_URL", "https://tile.openstreetmap.org/{z}/{x}/{y}.pn
 UI_TILE_ATTRIBUTION = _env(
     "UI_TILE_ATTRIBUTION",
     '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors')
+GEOCODER_URL = _env("GEOCODER_URL", "https://photon.komoot.io/api/")
+GEOCODER_BBOX = _env("GEOCODER_BBOX", "6.6,35.4,18.6,47.1")
+NOMINATIM_URL = _env("NOMINATIM_URL", "https://nominatim.openstreetmap.org/search")
+ROAD_GRAPH = _env("ROAD_GRAPH", str(BASE_DIR.parent / "data" / "osm" / "fvg_drive.graphml"))
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
