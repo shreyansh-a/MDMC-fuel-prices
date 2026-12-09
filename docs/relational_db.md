@@ -110,6 +110,9 @@ python src/catchup_relational.py && python src/fetch_mimit.py --wait 90 && pytho
 The backfill records the quarters it loads from archives; the full build
 records a quarter when none of its days come from live files.
 
+On the server, [`src/server_worker.py`](../src/server_worker.py) runs the
+backfill on first start and this sequence every day ([server.md](server.md)).
+
 ## Station versions
 
 Days are normally loaded in date order: a station whose details differ from its

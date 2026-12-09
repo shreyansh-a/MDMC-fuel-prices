@@ -1,0 +1,52 @@
+# The fuel prices server: PostgreSQL and the worker that fills and updates it.
+# See docs/server.md. From the repository root:
+#   cp deploy/.env.example deploy/.env      # then set POSTGRES_PASSWORD
+#   docker compose -f deploy/compose.yaml up -d --build
+#   docker compose -f deploy/compose.yaml logs -f worker
+name: fuel-prices
+
+services:
+  db:
+    # PostgreSQL 17 with PostGIS, for the location queries of the API (not needed by the worker)
+    image: postgis/postgis:17-3.5
+    environment:
+      POSTGRES_DB: fuel_prices
+      POSTGRES_USER: fuel
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fuel -d fuel_prices"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    # Not published on the host. To connect from the host, e.g. with psql, uncomment:
+    # ports:
+    #   - "127.0.0.1:5432:5432"
+
+  worker:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    environment:
+      FUEL_PRICES_DATABASE_URL: postgresql://fuel@db:5432/fuel_prices
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      FUEL_PRICES_PROVINCES: ${FUEL_PRICES_PROVINCES:-GO PN TS UD}
+      FUEL_PRICES_HISTORY_FROM: ${FUEL_PRICES_HISTORY_FROM:-2015-01-01}
+      FUEL_PRICES_DAILY_AT: ${FUEL_PRICES_DAILY_AT:-09:00}
+      FUEL_PRICES_WAIT_MINUTES: ${FUEL_PRICES_WAIT_MINUTES:-90}
+      FUEL_PRICES_RETRY_MINUTES: ${FUEL_PRICES_RETRY_MINUTES:-60}
+      FUEL_PRICES_JOBS: ${FUEL_PRICES_JOBS:-2}
+      FUEL_PRICES_DATA_DIR: /app/data
+    volumes:
+      - fuel_data:/app/data
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 2m
+
+volumes:
+  pgdata:
+  fuel_data:

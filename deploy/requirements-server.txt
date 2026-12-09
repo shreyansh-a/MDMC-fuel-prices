@@ -1,0 +1,7 @@
+# What the server worker needs (src/server_worker.py and the pipeline it runs);
+# the analysis and notebook packages of requirements.txt are left out.
+requests>=2.31
+pandas>=2.2
+numpy>=1.26
+pyyaml>=6.0
+psycopg[binary]>=3.2

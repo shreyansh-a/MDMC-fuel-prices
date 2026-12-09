@@ -37,3 +37,4 @@ MDMC project for curating fuel price data in Italy
 - 2026-12-04 daily_pipeline step 2: relational db
 - 2026-12-09 relational db: SQLite -> PostgreSQL (one schema per scope)
 - 2026-12-09 catchup_relational.py: archived quarters after the backfill; daily flags from the db
+- 2026-12-09 server: deploy/ (Docker Compose: PostgreSQL + worker), server_worker.py; docs/server.md
