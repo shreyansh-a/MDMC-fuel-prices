@@ -14,7 +14,8 @@ For every archived quarter, in date order:
 3. a finished quarter is rated (performance_run, station_performance), from
    data/flags/station_flags-YYYYQN-<provinces>.csv if it exists, otherwise from
    the quarter's own prices; the following days are linked to that run;
-4. the quarter's parts and archives are deleted.
+4. the quarter is recorded in archive_load (src/catchup_relational.py skips it)
+   and its parts and archives are deleted.
 
 The days of the current quarter, not archived yet, come from the live files and
 correction zips (`build_live`). Sanification reports (qc_files.tsv,
@@ -85,7 +86,6 @@ from build_relational_db import (
     drop_schema,
     publish_schema,
     quarter_flags,
-    quarter_label,
     schema_exists,
     schema_name,
     use_schema,
@@ -130,6 +130,39 @@ def _drop_parts(cfg: Config, parts: list[Path], unit: str) -> None:
     _marker(cfg, unit).unlink(missing_ok=True)
 
 
+def quarter_table(cfg: Config, year: int, quarter: int, days: list[dt.date] | None = None) -> pd.DataFrame:
+    """The sanified parts of a quarter's days (all of them by default) as one flat table."""
+    parts = _quarter_parts(cfg, days if days is not None else _quarter_days(year, quarter))
+    frames = [df for df in (read_part(p) for p in parts) if not df.empty]
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=FLAT_COLUMNS)
+
+
+def load_quarter(rdb: RelationalDB, label: str, table: pd.DataFrame, provinces: frozenset[str] | None,
+                 flags_dir: Path, archived: bool) -> int:
+    """Load the days of one quarter's flat table, in date order; return the number of rows.
+
+    Each day is linked to the latest run before the quarter. An `archived`
+    quarter (its days from the archive) is also rated, unless a run of it is
+    already stored, recorded in archive_load, and the days of the following
+    quarter are relinked to its run.
+    """
+    run = rdb.latest_run_before(label)
+    for _, day in table.groupby("extraction_date", sort=True):
+        rdb.load_day(day, run[0] if run else None)
+    if archived:
+        prev_label = station_flags.quarter_label(*previous_quarter(*_parse_label(label)))
+        own = rdb.run_id(label)
+        if own is None and not table.empty:
+            flags, source = quarter_flags(table, label, provinces, flags_dir, rdb.run_flags(prev_label))
+            own = rdb.add_run(label, flags, source)
+        archive, live, missing = rdb.record_archive_load(label)
+        log.info("%s: archive loaded (%d days from the archive, %d kept from live files, %d missing)",
+                 label, archive, live, missing)
+        if own is not None:
+            rdb.relink_following(label, own)
+    return len(table)
+
+
 class Loader:
     """Loads sanified days into the database and rates the quarters that finish."""
 
@@ -146,32 +179,15 @@ class Loader:
             create_schema(self.conn, self.tmp)
         self.rdb = RelationalDB(self.conn, Config(provinces).scope)
         self.rdb.add_fuel_map(load_fuel_map())
-        self.current = station_flags.quarter_label(*_quarter_of(dt.datetime.now(ROME).date()))
-        self.previous: tuple[str, pd.DataFrame] | None = None
-        self.rows = 0
 
     def complete(self, year: int, quarter: int) -> bool:
-        """True if the quarter was fully loaded and rated by an earlier run."""
-        return self.rdb.run_id(station_flags.quarter_label(year, quarter)) is not None
+        """True if the quarter was fully loaded from its archive by an earlier run."""
+        return station_flags.quarter_label(year, quarter) in self.rdb.archived_quarters()
 
-    def load_days(self, parts: list[Path], rate: bool) -> int:
-        """Load the days of `parts` (one quarter, in date order); rate the quarter if `rate`."""
-        frames = [df for df in (read_part(p) for p in parts) if not df.empty]
-        if not frames:
-            return 0
-        table = pd.concat(frames, ignore_index=True)
-        label = quarter_label(table["extraction_date"].iat[0])
-        run = self.rdb.latest_run_before(label)
-        for _, day in table.groupby("extraction_date", sort=True):
-            self.rows += self.rdb.load_day(day, run[0] if run else None)
-        if rate and label < self.current:
-            prev_label = station_flags.quarter_label(*previous_quarter(*_parse_label(label)))
-            band = (self.previous[1] if self.previous and self.previous[0] == prev_label
-                    else self.rdb.run_flags(prev_label))  # after a resume: from the database
-            flags, source = quarter_flags(table, label, self.provinces, self.flags_dir, band)
-            self.rdb.add_run(label, flags, source)
-            self.previous = (label, flags)
-        return len(table)
+    def load(self, year: int, quarter: int, table: pd.DataFrame, archived: bool) -> int:
+        """Load one quarter's days (see load_quarter); rate it if `archived`."""
+        return load_quarter(self.rdb, station_flags.quarter_label(year, quarter), table,
+                            self.provinces, self.flags_dir, archived)
 
     def finish(self) -> None:
         """Seal the database: <schema>_part replaces the final schema."""
@@ -253,9 +269,8 @@ def backfill(provinces: frozenset[str] | None, db: str | None, schema: str, data
                     log.info(result)
                     continue
                 unit = f"{year}_{quarter}"
-                parts = _quarter_parts(cfg, _quarter_days(year, quarter))
-                rows = loader.load_days(parts, rate=True)
-                _drop_parts(cfg, parts, unit)
+                rows = loader.load(year, quarter, quarter_table(cfg, year, quarter), archived=True)
+                _drop_parts(cfg, _quarter_parts(cfg, _quarter_days(year, quarter)), unit)
                 log.info("%s -> database: %d rows (%s)", unit, rows, result.split(": ", 1)[-1])
             if stop["requested"]:
                 for _, future in futures:
@@ -273,8 +288,9 @@ def backfill(provinces: frozenset[str] | None, db: str | None, schema: str, data
             parts = _quarter_parts(cfg, days)
             if parts:
                 live_parts += parts
+                rows = loader.load(year, quarter, quarter_table(cfg, year, quarter, days), archived=False)
                 log.info("%d_%d (not archived): %d days from live files and corrections, %d rows",
-                         year, quarter, len(parts), loader.load_days(parts, rate=False))
+                         year, quarter, len(parts), rows)
         _drop_parts(cfg, live_parts, "live")
         merge_qc(cfg)
         total = loader.conn.execute("SELECT count(*) FROM fuel_price").fetchone()[0]

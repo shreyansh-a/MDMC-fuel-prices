@@ -4,7 +4,9 @@
 - docs/db_sample.tsv round-trips through the database (view fuel_price_flat);
 - every qc flag, stored or derived, comes back in the flat table's order;
 - station versions: changes, days loaded out of order, reloaded days;
-- days are linked to the previous quarter's station performance.
+- days are linked to the previous quarter's station performance;
+- the catch-up loads an archived quarter once, keeps the days the archive
+  lacks, and relinks the following quarter's days to the new rating.
 
 The database tests need a PostgreSQL server: see tests/conftest.py
 (FUEL_PRICES_TEST_DATABASE_URL); without it they are skipped.
@@ -15,6 +17,7 @@ Usage:
 
 from __future__ import annotations
 
+import datetime as dt
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -26,6 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 import build_relational_db as brd  # noqa: E402
+import catchup_relational as cu  # noqa: E402
 import daily_relational_db as drd  # noqa: E402
 
 SAMPLE = ROOT / "docs" / "db_sample.tsv"
@@ -215,3 +219,65 @@ def test_daily_from_file(tmp_path: Path, pg) -> None:
         ("fine",), ("absent",)]
     assert conn.execute("SELECT count(*) FROM daily_detail").fetchone()[0] == 1
     conn.close()
+
+
+def _run_flags(stations: list[int]) -> pd.DataFrame:
+    return pd.DataFrame({"days": 90, "not_updated_share": 0.0, "implausible_share": 0.0,
+                         "median_age_days": 1.0, "flag": "fine", "untrustworthy": False,
+                         "held_by_band": False}, index=pd.Index(stations, name="idimpianto"))
+
+
+def test_run_table(rdb: brd.RelationalDB) -> None:
+    """A stored run comes back in the station_flags.py format."""
+    flags = _run_flags([1, 2])
+    quarter, back = rdb.run_table(rdb.add_run("2026Q3", flags, "table"))
+    assert quarter == "2026Q3"
+    pd.testing.assert_frame_equal(back[flags.columns].sort_index(), flags, check_dtype=False)
+
+
+def test_catch_up(tmp_path: Path, pg, monkeypatch: pytest.MonkeyPatch, rdb: brd.RelationalDB) -> None:
+    """An archived quarter replaces its live days, is rated once and relinks the next quarter."""
+    live = {"source_prices": "live:prezzo_alle_8-x.csv", "source_registry": "live:anagrafica-x.csv"}
+    stand_in = rdb.add_run("2024Q4", _run_flags([1]), "table")
+    for day in ("2025-01-10", "2025-01-11"):
+        rdb.load_day(pd.DataFrame([_row(day, **live)]), stand_in)
+    rdb.load_day(pd.DataFrame([_row("2025-04-02", **live)]), stand_in)  # Q2, before Q1 was rated
+
+    archive = pd.DataFrame([_row(d, source_prices="archive:2025_1", source_registry="archive:2025_1")
+                            for d in ("2025-01-10", "2025-01-12")])  # 2025-01-11 is not in the archive
+    calls: list[tuple[int, int]] = []
+
+    def fake_build(cfg, year, quarter, corrections):
+        calls.append((year, quarter))
+        return f"{year}_{quarter}: 2 rows in 0 s" if (year, quarter) == (2025, 1) else "x: not archived yet"
+
+    monkeypatch.setattr(cu, "build_quarter", fake_build)
+    monkeypatch.setattr(cu, "quarter_table", lambda cfg, year, quarter: archive)
+    monkeypatch.setattr(cu, "download_corrections", lambda cfg: [])
+    assert cu.catch_up(FVG, pg.url, pg.schema, tmp_path, tmp_path / "flags") == ["2025Q1"]
+
+    q = rdb.conn.execute
+    assert q("SELECT extraction_date::text, source_prices FROM daily_detail ORDER BY 1").fetchall() == [
+        ("2025-01-10", "archive:2025_1"), ("2025-01-11", "live:prezzo_alle_8-x.csv"),
+        ("2025-01-12", "archive:2025_1"), ("2025-04-02", "live:prezzo_alle_8-x.csv")]
+    assert q("SELECT quarter, archive_days, live_days, missing_days FROM archive_load").fetchall() == [
+        ("2025Q1", 2, 1, 87)]
+    assert q("SELECT pr.quarter, pr.source FROM daily_detail dd JOIN performance_run pr "
+             "USING (performance_run_id) WHERE dd.extraction_date = '2025-04-02'").fetchone() == (
+        "2025Q1", "table")
+
+    calls.clear()
+    assert cu.catch_up(FVG, pg.url, pg.schema, tmp_path, tmp_path / "flags") == []
+    assert (2025, 1) not in calls and (2025, 2) in calls  # only quarters still waiting for their archive
+
+
+def test_run_for_day_waits_for_the_archive(rdb: brd.RelationalDB, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A database fed from the archives uses its latest run, without downloading flags."""
+    run = rdb.add_run("2025Q1", _run_flags([1]), "table")
+    rdb.record_archive_load("2025Q1")
+
+    def no_files(*a, **k):
+        raise AssertionError("no archive should be downloaded for flags")
+
+    monkeypatch.setattr(drd, "flags_for_day", no_files)
+    assert drd.run_for_day(rdb, dt.date(2025, 7, 3), FVG) == run  # 2025Q2 is not archived yet

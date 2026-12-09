@@ -135,6 +135,7 @@ load_order:
   - qc_flag
   - performance_run
   - daily_detail
+  - archive_load
   - station
   - station_version
   - station_performance
@@ -652,6 +653,97 @@ tables:
         description:
           it: Quando il giorno è stato caricato nel database. Un nuovo caricamento lo sostituisce.
           en: When the day was loaded into the database. Reloading a day replaces it.
+
+  ###################################################################### archive_load
+
+  - name: archive_load
+    description:
+      it: >-
+        Una riga per trimestre caricato dal suo archivio trimestrale (src/backfill_relational.py,
+        src/catchup_relational.py o la costruzione completa). Un trimestre senza riga ha
+        ancora giorni dai file giornalieri, o nessuno: src/catchup_relational.py lo carica
+        quando l'archivio è pubblicato.
+      en: >-
+        One row per quarter loaded from its quarterly archive (src/backfill_relational.py,
+        src/catchup_relational.py or the full build). A quarter without a row still has days
+        from the daily live files, or none: src/catchup_relational.py loads it once the
+        archive is published.
+    grain:
+      it: trimestre
+      en: quarter
+    keys:
+      primary: [quarter]
+    constraints:
+      - it: archive_days + live_days + missing_days = giorni del trimestre.
+        en: archive_days + live_days + missing_days = days in the quarter.
+    columns:
+
+      - name:      quarter
+        label:     {it: Trimestre, en: Quarter}
+        dtype:     string
+        sql_type:  TEXT
+        role:      identifier
+        nullable:  false
+        pattern:   "^\\d{4}Q[1-4]$"
+        description:
+          it: Trimestre caricato dal suo archivio.
+          en: Quarter loaded from its archive.
+
+      - name:      scope
+        label:     {it: Ambito, en: Scope}
+        dtype:     string
+        sql_type:  TEXT
+        role:      categorical
+        nullable:  false
+        pattern:   "^(FVG|ALL|[A-Z]{2}(_[A-Z]{2})*)$"
+        description:
+          it: Province caricate, come daily_detail.scope.
+          en: Provinces loaded, as daily_detail.scope.
+
+      - name:         archive_days
+        label:        {it: Giorni da archivio, en: Archive days}
+        dtype:        int64
+        sql_type:     INTEGER
+        role:         quality
+        nullable:     false
+        valid_range:  [0, 92]
+        description:
+          it: Giorni del trimestre con prezzi dall'archivio o da un file di correzione.
+          en: Days of the quarter with prices from the archive or a correction file.
+
+      - name:         live_days
+        label:        {it: Giorni da file giornaliero, en: Live days}
+        dtype:        int64
+        sql_type:     INTEGER
+        role:         quality
+        nullable:     false
+        valid_range:  [0, 92]
+        description:
+          it: Giorni che l'archivio non contiene, tenuti dal file giornaliero.
+          en: Days the archive lacks, kept from the daily live file.
+
+      - name:         missing_days
+        label:        {it: Giorni mancanti, en: Missing days}
+        dtype:        int64
+        sql_type:     INTEGER
+        role:         quality
+        nullable:     false
+        valid_range:  [0, 92]
+        description:
+          it: Giorni del trimestre senza prezzi in nessuna fonte.
+          en: Days of the quarter with no prices in any source.
+
+      - name:      loaded_at
+        label:     {it: Caricato il, en: Loaded at}
+        dtype:     datetime
+        sql_type:  TIMESTAMP
+        format:    "%Y-%m-%dT%H:%M:%S"
+        timezone:  Europe/Rome (local time, no offset)
+        role:      provenance
+        nullable:  false
+        description:
+          it: Quando il trimestre è stato caricato dal suo archivio.
+          en: When the quarter was loaded from its archive.
 
   ###################################################################### station
 

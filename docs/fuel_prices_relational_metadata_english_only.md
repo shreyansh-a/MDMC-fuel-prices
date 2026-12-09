@@ -23,6 +23,7 @@ station_performance ──► station ◄──────┘    │
 | `qc_flag` | quality flag (fixed, 14 rows) | `qc_flag` |
 | `performance_run` | quarter × scope (one `station_flags.py` run) | `performance_run_id` |
 | `daily_detail` | extraction date | `extraction_date` |
+| `archive_load` | quarter loaded from its archive (no links) | `quarter` |
 | `station` | station | `station_id` |
 | `station_version` | station × period with unchanged details | `station_version_id` |
 | `station_performance` | run × station with prices | `performance_run_id`, `station_id` |
@@ -125,6 +126,22 @@ The shares depend on the thresholds and on the peers, so they depend on the scop
 | `source_registry` | string | yes | Same, for the registry file |
 | `price_rows` | int | no | `fuel_price` rows for this date (load check) |
 | `loaded_at` | datetime | no | When the day was loaded; reloading replaces it |
+
+## `archive_load`
+
+One row per quarter loaded from its quarterly archive. A quarter without a row
+still has days from the live files (or none):
+[`src/catchup_relational.py`](../src/catchup_relational.py) loads it once MIMIT
+publishes the archive. `archive_days + live_days + missing_days` = days in the quarter.
+
+| Column | Type | Null | Description |
+|---|---|---|---|
+| `quarter` | `YYYYQN` | no | Quarter loaded from its archive |
+| `scope` | string | no | As `daily_detail.scope` |
+| `archive_days` | int | no | Days with prices from the archive or a correction file |
+| `live_days` | int | no | Days the archive lacks, kept from the live file |
+| `missing_days` | int | no | Days with no prices in any source |
+| `loaded_at` | datetime | no | When the quarter was loaded |
 
 ## `station`
 

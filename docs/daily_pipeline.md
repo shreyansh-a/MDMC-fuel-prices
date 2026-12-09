@@ -34,6 +34,13 @@ a file is stale, invalid or unreachable, so cron can alert.
 python src/fetch_mimit.py --wait 90 && python src/daily_pipeline.py
 ```
 
+With the relational database, run the catch-up first (it does nothing until
+MIMIT archives a quarter the database lacks):
+
+```
+python src/catchup_relational.py && python src/fetch_mimit.py --wait 90 && python src/daily_pipeline.py
+```
+
 Tests: `tests/test_fetch_mimit.py` (the fetch) and `tests/test_live_integration.py`
 (the build using it) run offline.
 
@@ -44,7 +51,8 @@ Tests: `tests/test_fetch_mimit.py` (the fetch) and `tests/test_live_integration.
 | daily | QC, sanification, registry and fuel-name joins of the day's two raw files | `build_fuel_day.build_day` ([report](data_sanification_report.md)) | `data/fuel_prices_days/fuel_prices-YYYYMMDD.tsv` (+ `.qc.tsv`, `.rejected.tsv`) |
 | quarterly | station flags of the last finished quarter | `station_flags.flag_quarter` ([flags](station_flags.md)) | `data/flags/station_flags-YYYYQN-GO_PN_TS_UD.csv` |
 | daily | the day's prices joined with the flags | `daily_pipeline.add_station_flags` | `data/fuel_prices_flagged/fuel_prices_flagged-YYYYMMDD.tsv` |
-| daily | step 2: the day loaded into the relational database | `daily_relational_db.load_flagged_day` ([database](relational_db.md)) | PostgreSQL schema `fuel_prices_relational` |
+| daily | step 2: the day loaded into the relational database | `daily_relational_db.run_for_day`, `RelationalDB.load_day` ([database](relational_db.md)) | PostgreSQL schema `fuel_prices_relational` |
+| daily (does something once a quarter) | archived quarters not loaded yet: replace live days, add missed days, rate the quarter | `catchup_relational.catch_up` ([catch-up](relational_db.md#catch-up-catchup_relationalpy)) | PostgreSQL schema `fuel_prices_relational` |
 
 The quarterly step has no schedule of its own. The first daily run that needs
 a quarter's flags computes and saves them. Later runs read the saved file.
@@ -71,12 +79,17 @@ quarter, not on that day.
 After the flagged TSV, the day is loaded into the relational database
 (the PostgreSQL schema `fuel_prices_relational[_<scope>]`, created if missing;
 `--db` for the connection string, default `$FUEL_PRICES_DATABASE_URL`;
-`--schema` for another schema; `--no-db` to skip). It is
-linked to the station performance of the same quarter as
-`station_flags_quarter`. That quarter is added to the database the first time
-a day uses it. If the database already has it (e.g. from the full build), the
-stored run is kept, so earlier days stay linked to the same ratings. A day
-already loaded is replaced.
+`--schema` for another schema; `--no-db` to skip). A day already loaded is replaced.
+
+With the database, the flags come from it: its station performance of the
+quarter is used when it has one (from the backfill, the catch-up or an earlier
+day), so no archive is downloaded again, and the flagged TSV shows the same
+ratings as the database. Otherwise they are chosen as in
+[`daily_relational_db.run_for_day`](relational_db.md#daily-update) and stored.
+A database fed from the archives (backfill, catch-up) never downloads an
+archive for flags: until the quarter is caught up, the latest earlier run
+stands in, and the catch-up relinks those days. Without the database
+(`--no-db`), the flags come from `data/flags/` as described above.
 
 ## Backfill: the whole history in one run
 

@@ -11,9 +11,16 @@ The day is linked to the station performance of the quarter before its own:
 1. the run already in the database, if any (unless --refresh-flags);
 2. otherwise, if the database holds at least MIN_COVERAGE of that quarter's
    days, the flags are computed from those prices (source "database");
-3. otherwise daily_pipeline.flags_for_day: the station_flags.py file in
+3. otherwise, if the database is kept up to date from the archives (it has
+   archive_load rows: src/backfill_relational.py, src/catchup_relational.py),
+   that quarter's archive is not loaded yet: the latest earlier run in the
+   database stands in, and the catch-up relinks the day once the quarter is
+   rated. No archive is downloaded for flags;
+4. otherwise daily_pipeline.flags_for_day: the station_flags.py file in
    data/flags/, computed and saved if missing, or the latest earlier quarter
    on disk if that quarter's archive is not published yet.
+
+With --refresh-flags, step 3 is skipped.
 
 The schema (fuel_prices_relational[_<scope>], or --schema) is created empty if it
 does not exist. The connection is --db, else $FUEL_PRICES_DATABASE_URL, else
@@ -34,7 +41,6 @@ import logging
 import sys
 from pathlib import Path
 
-import pandas as pd
 import psycopg
 import requests
 
@@ -103,6 +109,12 @@ def run_for_day(rdb: RelationalDB, day: dt.date, provinces: frozenset[str] | Non
         log.info("rating %s from the %d of its %d days in the database", label, held, total)
         return rdb.add_run(label, performance_from_table(flat, band), "database", replace=refresh)
 
+    if not refresh and rdb.archived_quarters():
+        fallback = rdb.latest_run_before(label)
+        log.warning("%s: not loaded from its archive yet (src/catchup_relational.py); %s", label,
+                    f"using the run of {fallback[1]}" if fallback else "no run linked")
+        return fallback[0] if fallback else None
+
     try:
         used, flags = flags_for_day(day, provinces, data_dir, flags_dir, refresh)
     except RuntimeError as e:  # no flags at all: keep the day, without a run
@@ -111,30 +123,6 @@ def run_for_day(rdb: RelationalDB, day: dt.date, provinces: frozenset[str] | Non
         return fallback[0] if fallback else None
     name = flags_path(int(used[:4]), int(used[5]), provinces, flags_dir).name
     return rdb.add_run(used, flags, f"file:{name}", replace=refresh)
-
-
-def load_flagged_day(table: pd.DataFrame, label: str, flags: pd.DataFrame,
-                     provinces: frozenset[str] | None, db: str | None = None,
-                     schema: str | None = None, flags_dir: Path = FLAGS_DIR, refresh: bool = False) -> int:
-    """Load a day built by src/daily_pipeline.py with the flags it attached (quarter `label`).
-
-    The run of `label` already in the database is kept unless `refresh`, so
-    days loaded earlier stay linked to the same ratings. Return the number of
-    price rows. `db` is the connection string and `schema` defaults to schema_name(provinces).
-    """
-    rdb = open_db(db, schema or schema_name(provinces), Config(provinces).scope)
-    try:
-        run = rdb.run_id(label)
-        if run is None or refresh:
-            name = flags_path(int(label[:4]), int(label[5]), provinces, flags_dir).name
-            run = rdb.add_run(label, flags, f"file:{name}", replace=refresh)
-        rows = rdb.load_day(table, run)
-        log.info("%s: %d rows, %d stations loaded into %s (station performance of %s)",
-                 table["extraction_date"].iat[0], rows, table["station_id"].nunique(),
-                 schema or schema_name(provinces), label)
-        return rows
-    finally:
-        rdb.conn.close()
 
 
 def update_day(

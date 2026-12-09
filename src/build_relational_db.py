@@ -12,6 +12,8 @@ the schema contract:
   version whenever a tracked detail changes), station_day, fuel_price and the
   stored quality flags (station_day_qc_flag, fuel_price_qc_flag). Flags that
   can be recomputed are not stored: the view price_qc_flag_all derives them;
+- per quarter loaded from its archive: archive_load (src/backfill_relational.py
+  and src/catchup_relational.py; the daily load never writes it);
 - per finished quarter: performance_run and station_performance. The flags are
   read from data/flags/station_flags-YYYYQN-<provinces>.csv when that file
   exists, otherwise computed from the table's own prices with the checks of
@@ -61,6 +63,7 @@ from build_fuel_db import (
     ROME,
     STALE,
     Config,
+    _quarter_days,
     _quarter_of,
     load_fuel_map,
 )
@@ -130,6 +133,14 @@ CREATE TABLE daily_detail (
     source_prices       TEXT NOT NULL,
     source_registry     TEXT,
     price_rows          INTEGER NOT NULL,
+    loaded_at           TIMESTAMP NOT NULL
+);
+CREATE TABLE archive_load (
+    quarter             TEXT NOT NULL PRIMARY KEY,
+    scope               TEXT NOT NULL,
+    archive_days        INTEGER NOT NULL,
+    live_days           INTEGER NOT NULL,
+    missing_days        INTEGER NOT NULL,
     loaded_at           TIMESTAMP NOT NULL
 );
 CREATE TABLE station (
@@ -413,6 +424,10 @@ def _parse_label(label: str) -> tuple[int, int]:
     return int(label[:4]), int(label[5])
 
 
+def _now() -> str:
+    return dt.datetime.now(ROME).strftime("%Y-%m-%dT%H:%M:%S")
+
+
 # ---------------------------------------------------------------- input
 
 
@@ -556,7 +571,7 @@ class RelationalDB:
         existing = self.run_id(quarter)
         if existing is not None and not replace:
             return existing
-        computed_at = dt.datetime.now(ROME).strftime("%Y-%m-%dT%H:%M:%S")
+        computed_at = _now()
         values = (t.stale_days, t.plausible[0], t.plausible[1], t.far_from_peers, t.min_peers,
                   t.regular, t.clear_below, t.min_days, 0, source, computed_at)
         f = flags[PERFORMANCE_COLUMNS]
@@ -585,6 +600,57 @@ class RelationalDB:
         log.info("run %s (%s): %d stations, %d untrustworthy", quarter, source, len(rows),
                  sum(r[2] for r in rows))
         return run
+
+    def run_table(self, run: int) -> tuple[str, pd.DataFrame]:
+        """(quarter, flags) of a run, the flags as src/station_flags.py writes them
+        (indexed by idimpianto), e.g. for daily_pipeline.add_station_flags."""
+        quarter = self.conn.execute("SELECT quarter FROM performance_run WHERE performance_run_id = %s",
+                                    (run,)).fetchone()[0]
+        flags = read_sql(self.conn, f"SELECT station_id AS idimpianto, {', '.join(PERFORMANCE_COLUMNS)} "
+                                    "FROM station_performance WHERE performance_run_id = %s", (run,))
+        flags = flags.set_index("idimpianto").astype({
+            "untrustworthy": bool, "held_by_band": bool, "days": int, "not_updated_share": float,
+            "implausible_share": float, "median_age_days": float})
+        return quarter, flags
+
+    def relink_following(self, quarter: str, run: int) -> int:
+        """Link the days of the quarter after `quarter` to its run `run`.
+
+        Those days were loaded before `quarter` was rated and use an older run as
+        a stand-in (or none). Return the number of days relinked.
+        """
+        following = station_flags.quarter_label(*_next_quarter(*_parse_label(quarter)))
+        cur = self.conn.execute(
+            "UPDATE daily_detail SET performance_run_id = %s "
+            "WHERE quarter = %s AND performance_run_id IS DISTINCT FROM %s", (run, following, run))
+        if cur.rowcount:
+            log.info("%s: %d days relinked to the station performance of %s", following, cur.rowcount, quarter)
+        return cur.rowcount
+
+    # ------------------------------------------------------------ archive loads
+
+    def archived_quarters(self) -> set[str]:
+        """The quarters already loaded from their archive."""
+        return {r[0] for r in self.conn.execute("SELECT quarter FROM archive_load")}
+
+    def record_archive_load(self, quarter: str) -> tuple[int, int, int]:
+        """Record that `quarter` was loaded from its archive; return (archive, live, missing) days.
+
+        Days of the quarter still from live files are those the archive lacks.
+        """
+        days = _quarter_days(*_parse_label(quarter))
+        archive, live = self.conn.execute(
+            "SELECT count(*) FILTER (WHERE source_prices NOT LIKE 'live:%%'), "
+            "count(*) FILTER (WHERE source_prices LIKE 'live:%%') "
+            "FROM daily_detail WHERE extraction_date BETWEEN %s AND %s",
+            (days[0], days[-1])).fetchone()
+        counts = (archive, live, len(days) - archive - live)
+        self.conn.execute(
+            "INSERT INTO archive_load VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (quarter) DO UPDATE "
+            "SET scope = EXCLUDED.scope, archive_days = EXCLUDED.archive_days, "
+            "live_days = EXCLUDED.live_days, missing_days = EXCLUDED.missing_days, "
+            "loaded_at = EXCLUDED.loaded_at", (quarter, self.scope, *counts, _now()))
+        return counts
 
     # ------------------------------------------------------------ days
 
@@ -615,8 +681,7 @@ class RelationalDB:
             self.conn.execute(
                 "INSERT INTO daily_detail VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
                 (day, quarter_label(day), run_id, self.scope, df["source_prices"].mode().iat[0],
-                 own_registry.mode().iat[0] if len(own_registry) else None, len(df),
-                 dt.datetime.now(ROME).strftime("%Y-%m-%dT%H:%M:%S")))
+                 own_registry.mode().iat[0] if len(own_registry) else None, len(df), _now()))
             self._load_stations(day, df, flags)
             copy_rows(self.conn, "fuel_price", zip(
                 [day] * len(df), df["station_id"].astype(int).tolist(), df["fuel_name"].tolist(),
@@ -748,6 +813,10 @@ class RelationalDB:
 # ---------------------------------------------------------------- full build
 
 
+def _next_quarter(year: int, quarter: int) -> tuple[int, int]:
+    return (year, quarter + 1) if quarter < 4 else (year + 1, 1)
+
+
 def quarter_flags(table: pd.DataFrame, label: str, provinces: frozenset[str] | None,
                   flags_dir: Path, previous: pd.DataFrame | None) -> tuple[pd.DataFrame, str]:
     """(flags, source) of a quarter: the station_flags.py file if saved, else computed from `table`."""
@@ -800,6 +869,8 @@ def _load_files(conn: psycopg.Connection, files: list[Path], provinces: frozense
                 flags, source = quarter_flags(qdf, label, provinces, flags_dir, band)
                 rdb.add_run(label, flags, source)
                 previous = (label, flags)
+                if not qdf["source_prices"].str.startswith("live:").any():
+                    rdb.record_archive_load(label)  # else src/catchup_relational.py loads its archive
     return rows
 
 
