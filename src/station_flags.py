@@ -294,7 +294,7 @@ def _suffix(provinces) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--quarters", nargs="+", type=ingest._parse_quarter, metavar="YYYYQN",
+    parser.add_argument("--quarters", nargs="+", type=ingest.parse_quarter, metavar="YYYYQN",
                         help="finished quarters to flag and compare in order "
                              "(default: the last two finished quarters)")
     parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
