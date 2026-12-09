@@ -1,19 +1,25 @@
 """Offline checks of src/build_relational_db.py and src/daily_relational_db.py.
 
-- the SQLite tables match docs/fuel_prices_relational_metadata.yaml;
+- the PostgreSQL tables match docs/fuel_prices_relational_metadata.yaml;
 - docs/db_sample.tsv round-trips through the database (view fuel_price_flat);
 - every qc flag, stored or derived, comes back in the flat table's order;
 - station versions: changes, days loaded out of order, reloaded days;
-- days are linked to the previous quarter's station performance.
+- days are linked to the previous quarter's station performance;
+- the catch-up loads an archived quarter once, keeps the days the archive
+  lacks, and relinks the following quarter's days to the new rating.
+
+The database tests need a PostgreSQL server: see tests/conftest.py
+(FUEL_PRICES_TEST_DATABASE_URL); without it they are skipped.
 
 Usage:
-    python -m pytest tests/test_relational_db.py -v
+    FUEL_PRICES_TEST_DATABASE_URL=postgresql:///fuel_test python -m pytest tests/test_relational_db.py -v
 """
 
 from __future__ import annotations
 
-import sqlite3
+import datetime as dt
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pandas as pd
@@ -23,6 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 import build_relational_db as brd  # noqa: E402
+import catchup_relational as cu  # noqa: E402
 import daily_relational_db as drd  # noqa: E402
 
 SAMPLE = ROOT / "docs" / "db_sample.tsv"
@@ -30,13 +37,16 @@ FVG = frozenset({"GO", "PN", "TS", "UD"})
 KEY = ["extraction_date", "station_id", "fuel_name", "self_service"]
 
 
-def _db() -> brd.RelationalDB:
-    conn = brd.connect(":memory:")
-    brd.create_schema(conn)
-    rdb = brd.RelationalDB(conn, "GO_PN_TS_UD")
-    rdb.add_fuel_map(pd.DataFrame({"fuel_name": ["Benzina", "Gasolio"],
-                                   "fuel_standard_name": ["E5", "B7"]}))
-    return rdb
+@pytest.fixture
+def rdb(pg) -> Iterator[brd.RelationalDB]:
+    """An empty database in the test schema, with two mapped fuel names."""
+    conn = brd.connect(pg.url)
+    brd.create_schema(conn, pg.schema)
+    db = brd.RelationalDB(conn, "GO_PN_TS_UD")
+    db.add_fuel_map(pd.DataFrame({"fuel_name": ["Benzina", "Gasolio"],
+                                  "fuel_standard_name": ["E5", "B7"]}))
+    yield db
+    conn.close()
 
 
 def _row(day: str, station: int = 1, fuel: str = "Benzina", self_service: str = "1",
@@ -60,43 +70,43 @@ def _row(day: str, station: int = 1, fuel: str = "Benzina", self_service: str = 
 
 
 def _flat(rdb: brd.RelationalDB) -> pd.DataFrame:
-    df = pd.read_sql("SELECT * FROM fuel_price_flat ORDER BY extraction_date, station_id, "
-                     "fuel_name, self_service", rdb.conn)
-    return df
+    return brd.read_sql(rdb.conn, "SELECT * FROM fuel_price_flat ORDER BY extraction_date, station_id, "
+                        "fuel_name, self_service")
 
 
 def _versions(rdb: brd.RelationalDB, station: int = 1) -> list[tuple]:
-    return rdb.conn.execute("SELECT version_number, valid_from, valid_to, station_name "
-                            "FROM station_version WHERE station_id = ? ORDER BY valid_from",
+    return rdb.conn.execute("SELECT version_number, valid_from::text, valid_to::text, station_name "
+                            "FROM station_version WHERE station_id = %s ORDER BY valid_from",
                             (station,)).fetchall()
 
 
 def _station_day_names(rdb: brd.RelationalDB, station: int = 1) -> list[tuple]:
     return rdb.conn.execute(
-        "SELECT sd.extraction_date, sv.station_name FROM station_day sd "
-        "JOIN station_version sv USING (station_version_id) WHERE sd.station_id = ? "
+        "SELECT sd.extraction_date::text, sv.station_name FROM station_day sd "
+        "JOIN station_version sv USING (station_version_id) WHERE sd.station_id = %s "
         "ORDER BY sd.extraction_date", (station,)).fetchall()
 
 
-def test_schema_matches_yaml() -> None:
+def test_schema_matches_yaml(rdb: brd.RelationalDB) -> None:
     """Every table of the YAML exists with the same columns, order and nullability."""
-    rdb = _db()
     for name, table in brd.schema_tables().items():
-        info = rdb.conn.execute(f"PRAGMA table_info({name})").fetchall()
-        assert [c[1] for c in info] == [c["name"] for c in table["columns"]], name
+        info = rdb.conn.execute(
+            "SELECT column_name, is_nullable FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND table_name = %s ORDER BY ordinal_position",
+            (name,)).fetchall()
+        assert [c[0] for c in info] == [c["name"] for c in table["columns"]], name
         nullable = {c["name"]: c["nullable"] for c in table["columns"]}
-        for _, col, _, notnull, _, _ in info:
-            assert bool(notnull) == (not nullable[col]), f"{name}.{col}"
+        for col, is_nullable in info:
+            assert (is_nullable == "YES") == nullable[col], f"{name}.{col}"
 
 
-def test_sample_round_trip(tmp_path: Path) -> None:
+def test_sample_round_trip(tmp_path: Path, pg) -> None:
     """docs/db_sample.tsv comes back unchanged from the fuel_price_flat view."""
-    db = tmp_path / "db.sqlite"
-    brd.build([SAMPLE], db, FVG, flags_dir=tmp_path)
+    brd.build([SAMPLE], pg.url, pg.schema, FVG, flags_dir=tmp_path)
     src = pd.read_csv(SAMPLE, sep="\t", dtype=str, keep_default_na=False, quoting=3)
-    conn = sqlite3.connect(db)
-    out = pd.read_sql("SELECT * FROM fuel_price_flat", conn)[src.columns]
-    conn.close()
+    with brd.connect(pg.url, pg.schema) as conn:
+        out = brd.read_sql(conn, "SELECT * FROM fuel_price_flat")[src.columns]
+        assert not brd.schema_exists(conn, pg.schema + "_part")
     for c in ("latitude", "longitude"):
         src[c] = pd.to_numeric(src[c].replace("", None))
     text = [c for c in src.columns if c not in ("latitude", "longitude")]
@@ -104,12 +114,12 @@ def test_sample_round_trip(tmp_path: Path) -> None:
     src, out = (d.sort_values(KEY).reset_index(drop=True) for d in (src, out))
     pd.testing.assert_frame_equal(out, src, check_dtype=False)
     with pytest.raises(FileExistsError):
-        brd.build([SAMPLE], db, FVG, flags_dir=tmp_path)
+        brd.build([SAMPLE], pg.url, pg.schema, FVG, flags_dir=tmp_path)
+    assert brd.build([SAMPLE], pg.url, pg.schema, FVG, flags_dir=tmp_path, force=True) == len(src)
 
 
-def test_every_qc_flag_round_trips() -> None:
+def test_every_qc_flag_round_trips(rdb: brd.RelationalDB) -> None:
     """Stored flags are kept, derived ones recomputed, in the flat table's order."""
-    rdb = _db()
     d = "2026-07-10"
     rows = [
         _row(d, 1, "Benzina", "1", price="8.888", qc="price_row_repaired,price_placeholder"),
@@ -140,9 +150,8 @@ def test_every_qc_flag_round_trips() -> None:
                                              "price_row_repaired", "station_row_repaired"]
 
 
-def test_station_versions() -> None:
+def test_station_versions(rdb: brd.RelationalDB) -> None:
     """A change opens a version; older and reloaded days rebuild the history."""
-    rdb = _db()
     for day, name in [("2026-07-01", "A"), ("2026-07-02", "A"), ("2026-07-03", "B")]:
         rdb.load_day(pd.DataFrame([_row(day, name=name)]), None)
     assert _versions(rdb) == [(1, "2026-07-01", "2026-07-03", "A"), (2, "2026-07-03", None, "B")]
@@ -158,14 +167,12 @@ def test_station_versions() -> None:
 
     rdb.load_day(pd.DataFrame([_row("2026-07-04", name="C")]), None)  # back to the fast path
     assert _versions(rdb)[-1] == (3, "2026-07-04", None, "C")
-    assert rdb.conn.execute("SELECT first_seen_date, last_seen_date FROM station").fetchone() == (
+    assert rdb.conn.execute("SELECT first_seen_date::text, last_seen_date::text FROM station").fetchone() == (
         "2026-06-30", "2026-07-04")
-    assert rdb.conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
-def test_performance_link_and_absent() -> None:
+def test_performance_link_and_absent(rdb: brd.RelationalDB) -> None:
     """A Q4 day shows the Q3 run; a station not rated in Q3 is 'absent'."""
-    rdb = _db()
     flags = pd.DataFrame({"days": [90], "not_updated_share": [0.6], "implausible_share": [0.0],
                           "median_age_days": [9.0], "flag": ["not updated"],
                           "untrustworthy": [True], "held_by_band": [False]},
@@ -192,7 +199,7 @@ def test_performance_from_table() -> None:
     assert scores.loc[1, "days"] == 20
 
 
-def test_daily_from_file(tmp_path: Path) -> None:
+def test_daily_from_file(tmp_path: Path, pg) -> None:
     """The daily script loads a flat file and links the saved flags of the previous quarter."""
     flags_dir = tmp_path / "flags"
     flags_dir.mkdir()
@@ -203,13 +210,74 @@ def test_daily_from_file(tmp_path: Path) -> None:
     day_file = tmp_path / "day.tsv"
     pd.DataFrame([_row("2026-12-02", 1), _row("2026-12-02", 2)]).to_csv(
         day_file, sep="\t", index=False)
-    db = tmp_path / "db.sqlite"
-    assert drd.update_day(None, FVG, tmp_path, flags_dir, db, day_file) == 2
-    assert drd.update_day(None, FVG, tmp_path, flags_dir, db, day_file) == 2  # reload
-    conn = sqlite3.connect(db)
+    assert drd.update_day(None, FVG, tmp_path, flags_dir, pg.url, day_file, schema=pg.schema) == 2
+    assert drd.update_day(None, FVG, tmp_path, flags_dir, pg.url, day_file, schema=pg.schema) == 2  # reload
+    conn = brd.connect(pg.url, pg.schema)
     assert conn.execute("SELECT quarter, source FROM performance_run").fetchall() == [
         ("2026Q3", "file:station_flags-2026Q3-GO_PN_TS_UD.csv")]
     assert conn.execute("SELECT station_flag FROM fuel_price_flat ORDER BY station_id").fetchall() == [
         ("fine",), ("absent",)]
     assert conn.execute("SELECT count(*) FROM daily_detail").fetchone()[0] == 1
     conn.close()
+
+
+def _run_flags(stations: list[int]) -> pd.DataFrame:
+    return pd.DataFrame({"days": 90, "not_updated_share": 0.0, "implausible_share": 0.0,
+                         "median_age_days": 1.0, "flag": "fine", "untrustworthy": False,
+                         "held_by_band": False}, index=pd.Index(stations, name="idimpianto"))
+
+
+def test_run_table(rdb: brd.RelationalDB) -> None:
+    """A stored run comes back in the station_flags.py format."""
+    flags = _run_flags([1, 2])
+    quarter, back = rdb.run_table(rdb.add_run("2026Q3", flags, "table"))
+    assert quarter == "2026Q3"
+    pd.testing.assert_frame_equal(back[flags.columns].sort_index(), flags, check_dtype=False)
+
+
+def test_catch_up(tmp_path: Path, pg, monkeypatch: pytest.MonkeyPatch, rdb: brd.RelationalDB) -> None:
+    """An archived quarter replaces its live days, is rated once and relinks the next quarter."""
+    live = {"source_prices": "live:prezzo_alle_8-x.csv", "source_registry": "live:anagrafica-x.csv"}
+    stand_in = rdb.add_run("2024Q4", _run_flags([1]), "table")
+    for day in ("2025-01-10", "2025-01-11"):
+        rdb.load_day(pd.DataFrame([_row(day, **live)]), stand_in)
+    rdb.load_day(pd.DataFrame([_row("2025-04-02", **live)]), stand_in)  # Q2, before Q1 was rated
+
+    archive = pd.DataFrame([_row(d, source_prices="archive:2025_1", source_registry="archive:2025_1")
+                            for d in ("2025-01-10", "2025-01-12")])  # 2025-01-11 is not in the archive
+    calls: list[tuple[int, int]] = []
+
+    def fake_build(cfg, year, quarter, corrections):
+        calls.append((year, quarter))
+        return f"{year}_{quarter}: 2 rows in 0 s" if (year, quarter) == (2025, 1) else "x: not archived yet"
+
+    monkeypatch.setattr(cu, "build_quarter", fake_build)
+    monkeypatch.setattr(cu, "quarter_table", lambda cfg, year, quarter: archive)
+    monkeypatch.setattr(cu, "download_corrections", lambda cfg: [])
+    assert cu.catch_up(FVG, pg.url, pg.schema, tmp_path, tmp_path / "flags") == ["2025Q1"]
+
+    q = rdb.conn.execute
+    assert q("SELECT extraction_date::text, source_prices FROM daily_detail ORDER BY 1").fetchall() == [
+        ("2025-01-10", "archive:2025_1"), ("2025-01-11", "live:prezzo_alle_8-x.csv"),
+        ("2025-01-12", "archive:2025_1"), ("2025-04-02", "live:prezzo_alle_8-x.csv")]
+    assert q("SELECT quarter, archive_days, live_days, missing_days FROM archive_load").fetchall() == [
+        ("2025Q1", 2, 1, 87)]
+    assert q("SELECT pr.quarter, pr.source FROM daily_detail dd JOIN performance_run pr "
+             "USING (performance_run_id) WHERE dd.extraction_date = '2025-04-02'").fetchone() == (
+        "2025Q1", "table")
+
+    calls.clear()
+    assert cu.catch_up(FVG, pg.url, pg.schema, tmp_path, tmp_path / "flags") == []
+    assert (2025, 1) not in calls and (2025, 2) in calls  # only quarters still waiting for their archive
+
+
+def test_run_for_day_waits_for_the_archive(rdb: brd.RelationalDB, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A database fed from the archives uses its latest run, without downloading flags."""
+    run = rdb.add_run("2025Q1", _run_flags([1]), "table")
+    rdb.record_archive_load("2025Q1")
+
+    def no_files(*a, **k):
+        raise AssertionError("no archive should be downloaded for flags")
+
+    monkeypatch.setattr(drd, "flags_for_day", no_files)
+    assert drd.run_for_day(rdb, dt.date(2025, 7, 3), FVG) == run  # 2025Q2 is not archived yet

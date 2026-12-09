@@ -1,0 +1,644 @@
+/* Map page of the fuel prices API: the prices of a day by fuel and area, on a map
+ * and in a list sorted by price, with each station's details and price history.
+ * Reads only the JSON API (docs/api.md). The state is kept in the URL fragment, e.g.
+ *   /#date=2026-07-15&fuel=B7&service=self&at=45.6495,13.7768,5&station=46821
+ * so that a view can be bookmarked or shared. No build step: plain JavaScript and Leaflet.
+ */
+"use strict";
+
+(() => {
+  const API = "/api/";
+  const LIST_LIMIT = 100;            // rows of the list; the map shows every station
+  const HISTORY_DAYS = 90;
+  const STALE_DAYS = 7;              // as the station ratings (docs/station_flags.md)
+  // colour scale, cheap to expensive; the same stops as .legend .bar in app.css
+  const RAMP = [[44, 123, 182], [171, 217, 233], [255, 255, 191], [253, 174, 97], [215, 25, 28]];
+  const SERIES_COLOURS = ["#1f5fa8", "#d7191c", "#2b8a3e", "#7b3fa0", "#e8590c", "#5c4033"];
+  const RATING_TEXT = {
+    "fine": "rated reliable",
+    "not updated": "rated untrustworthy: prices often not updated for more than 7 days",
+    "implausible": "rated untrustworthy: prices often implausible or far from its peers",
+    "both": "rated untrustworthy: prices often not updated and implausible",
+    "too few days": "not rated: too few days with prices",
+    "absent": "not rated: no prices in that quarter",
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const state = {
+    days: [], fuels: [], date: null, fuel: "E5", service: "self",
+    reliable: false, suspect: false, mode: "view", radius: 5,
+    area: null,        // null (everywhere), {bbox: [minLon, minLat, maxLon, maxLat]} or {at: [lat, lon, km]}
+    station: null,
+  };
+  let map, markers, circle, ring, searchHere;
+  let data = null, rows = [], scale = null;
+  let pricesSeq = 0, stationSeq = 0;
+
+  // ------------------------------------------------------------------ helpers
+
+  /** An element with attributes and children; strings become text nodes (never HTML). */
+  function el(tag, attrs = {}, ...children) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(attrs)) {
+      if (value == null || value === false) continue;
+      if (key === "class") node.className = value;
+      else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+      else node.setAttribute(key, value === true ? "" : value);
+    }
+    node.append(...children.flat().filter((c) => c != null && c !== false));
+    return node;
+  }
+
+  function svg(tag, attrs = {}, ...children) {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+    node.append(...children);
+    return node;
+  }
+
+  async function getJSON(path, params = {}) {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== null && value !== undefined && value !== "") query.set(key, value);
+    }
+    const text = query.toString();
+    const url = API + path + (text ? "?" + text : "");
+    const response = await fetch(url, {headers: {Accept: "application/json"}});
+    let body = null;
+    try { body = await response.json(); } catch { /* not JSON */ }
+    if (!response.ok) {
+      const error = new Error((body && body.error) || `${response.status} ${response.statusText}`);
+      error.status = response.status;
+      error.body = body;
+      throw error;
+    }
+    return body;
+  }
+
+  function addDays(day, n) {
+    const d = new Date(day + "T00:00:00Z");
+    d.setUTCDate(d.getUTCDate() + n);
+    return d.toISOString().slice(0, 10);
+  }
+
+  function daysBetween(a, b) {
+    return Math.round((new Date(b + "T00:00:00Z") - new Date(a + "T00:00:00Z")) / 86400000);
+  }
+
+  const unitLabel = (unit) => (unit || "").replace("EUR/", "€/");
+  const formatPrice = (v) => (v == null ? "–" : v.toFixed(3));
+  const formatTime = (t) => (t ? t.replace("T", " ").slice(0, 16) : "unknown");
+
+  function numbers(text, count) {
+    if (!text) return null;
+    const values = text.split(",").map(Number);
+    return values.length === count && values.every(Number.isFinite) ? values : null;
+  }
+
+  function stationTitle(p) {
+    const name = p.station_name && !/^\d+$/.test(p.station_name) ? p.station_name : null;
+    return [p.brand, name].filter(Boolean).join(" · ") || `Station ${p.station_id}`;
+  }
+
+  function message(text, kind = "", ...extra) {
+    const box = $("message");
+    box.className = kind;
+    box.replaceChildren(...(text ? [el("div", {}, text), ...extra] : []));
+  }
+
+  function busy(on) { document.body.classList.toggle("busy", on); }
+
+  // ---------------------------------------------------------- URL fragment
+
+  function readHash() {
+    const p = new URLSearchParams(location.hash.slice(1));
+    if (/^\d{4}-\d{2}-\d{2}$/.test(p.get("date") || "")) state.date = p.get("date");
+    if (p.has("fuel")) state.fuel = p.get("fuel");
+    if (p.has("service")) state.service = p.get("service");
+    state.reliable = p.get("reliable") === "1";
+    state.suspect = p.get("suspect") === "1";
+    const bbox = numbers(p.get("bbox"), 4);
+    const at = numbers(p.get("at"), 3);
+    state.area = bbox ? {bbox} : at ? {at} : null;
+    if (at) { state.mode = "point"; state.radius = at[2]; }
+    state.station = Number(p.get("station")) || null;
+  }
+
+  function writeHash() {
+    const p = new URLSearchParams();
+    if (state.date) p.set("date", state.date);
+    p.set("fuel", state.fuel);
+    p.set("service", state.service);
+    if (state.reliable) p.set("reliable", "1");
+    if (state.suspect) p.set("suspect", "1");
+    if (state.area && state.area.bbox) p.set("bbox", state.area.bbox.map((v) => v.toFixed(4)).join(","));
+    if (state.area && state.area.at) {
+      const [lat, lon, km] = state.area.at;
+      p.set("at", [lat.toFixed(5), lon.toFixed(5), km].join(","));
+    }
+    if (state.station) p.set("station", state.station);
+    history.replaceState(null, "", "#" + p.toString().replaceAll("%2C", ","));
+  }
+
+  // ------------------------------------------------------------------- form
+
+  function fillForm() {
+    const fuel = $("fuel");
+    const classes = el("optgroup", {label: "Fuel classes"});
+    const standards = el("optgroup", {label: "Fuels (EN 16942)"});
+    const classNames = {petrol: "Petrol (all)", diesel: "Diesel (all, incl. HVO)", lpg: "LPG",
+                        natural_gas: "Natural gas (CNG + LNG)"};
+    for (const c of state.classes) classes.append(el("option", {value: c}, classNames[c] || c));
+    for (const f of state.fuels) {
+      standards.append(el("option", {value: f.code}, `${f.code} – ${f.name} (${unitLabel(f.unit)})`));
+    }
+    fuel.replaceChildren(standards, classes);
+    const known = [...state.classes, ...state.fuels.map((f) => f.code)];
+    if (!known.includes(state.fuel)) state.fuel = known.includes("E5") ? "E5" : known[0];
+    fuel.value = state.fuel;
+
+    const date = $("date");
+    date.min = state.days[0];
+    date.max = state.days[state.days.length - 1];
+    date.value = state.date;
+    document.querySelector(`input[name=service][value="${CSS.escape(state.service)}"]`).checked = true;
+    document.querySelector(`input[name=mode][value="${state.mode}"]`).checked = true;
+    $("radius").value = String(state.radius);
+    if ($("radius").value !== String(state.radius)) {
+      $("radius").append(el("option", {value: state.radius}, `${state.radius} km`));
+      $("radius").value = String(state.radius);
+    }
+    $("reliable").checked = state.reliable;
+    $("suspect").checked = state.suspect;
+    showMode();
+    updateDayButtons();
+  }
+
+  function showMode() {
+    const point = state.mode === "point";
+    $("point-options").hidden = !point;
+    $("area-hint").textContent = point
+      ? "Click the map to choose the centre."
+      : "Move the map, then press “Search this area”.";
+  }
+
+  function updateDayButtons() {
+    $("prev-day").disabled = !state.days.some((d) => d < state.date);
+    $("next-day").disabled = !state.days.some((d) => d > state.date);
+  }
+
+  function setDate(day) {
+    if (!day) return;
+    state.date = day;
+    $("date").value = day;
+    updateDayButtons();
+    search();
+    if (state.station) showStation(state.station, false);
+  }
+
+  function bindForm() {
+    $("filters").addEventListener("submit", (e) => e.preventDefault());
+    $("date").addEventListener("change", () => {
+      if ($("date").value) setDate($("date").value);
+    });
+    $("prev-day").addEventListener("click", () => setDate(state.days.filter((d) => d < state.date).pop()));
+    $("next-day").addEventListener("click", () => setDate(state.days.find((d) => d > state.date)));
+    $("fuel").addEventListener("change", () => { state.fuel = $("fuel").value; refresh(); });
+    for (const input of document.querySelectorAll("input[name=service]")) {
+      input.addEventListener("change", () => { state.service = input.value; refresh(); });
+    }
+    $("reliable").addEventListener("change", () => { state.reliable = $("reliable").checked; search(); });
+    $("suspect").addEventListener("change", () => { state.suspect = $("suspect").checked; refresh(); });
+    for (const input of document.querySelectorAll("input[name=mode]")) {
+      input.addEventListener("change", () => {
+        state.mode = input.value;
+        showMode();
+        if (state.mode === "view") {
+          clearCircle();
+          searchArea();
+        } else if (!(state.area && state.area.at)) {
+          message("Click the map to choose the centre of the search.");
+        }
+      });
+    }
+    $("radius").addEventListener("change", () => {
+      state.radius = Number($("radius").value);
+      if (state.area && state.area.at) setPoint(state.area.at[0], state.area.at[1]);
+    });
+    $("locate").addEventListener("click", locate);
+  }
+
+  /** Filters that change the prices shown: the list, the map and the station's chart. */
+  function refresh() {
+    search();
+    if (state.station) showStation(state.station, false);
+  }
+
+  // -------------------------------------------------------------------- map
+
+  function initMap() {
+    const tiles = document.body.dataset;
+    map = L.map("map", {preferCanvas: true}).setView([42.5, 12.5], 6);
+    L.tileLayer(tiles.tileUrl, {maxZoom: 19, attribution: tiles.tileAttribution}).addTo(map);
+    markers = L.layerGroup().addTo(map);
+
+    const SearchHere = L.Control.extend({
+      options: {position: "topright"},
+      onAdd() {
+        const button = el("button", {type: "button", class: "search-here", hidden: true}, "Search this area");
+        L.DomEvent.disableClickPropagation(button);
+        button.addEventListener("click", searchArea);
+        return button;
+      },
+    });
+    searchHere = new SearchHere().addTo(map);
+
+    map.on("moveend", () => {
+      if (!moving && state.mode === "view") searchHere.getContainer().hidden = false;
+    });
+    map.on("click", (e) => {
+      if (state.mode === "point") setPoint(e.latlng.lat, e.latlng.lng);
+    });
+  }
+
+  let moving = false;
+  /** Move the map without offering "Search this area". */
+  function moveMap(move) {
+    moving = true;
+    try { move(); } finally { moving = false; }
+  }
+
+  function searchArea() {
+    const b = map.getBounds();
+    state.area = {bbox: [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()]
+      .map((v, i) => Math.max(i % 2 ? -90 : -180, Math.min(i % 2 ? 90 : 180, v)))};
+    searchHere.getContainer().hidden = true;
+    search();
+  }
+
+  function setPoint(lat, lon) {
+    state.mode = "point";
+    document.querySelector("input[name=mode][value=point]").checked = true;
+    showMode();
+    state.area = {at: [lat, lon, state.radius]};
+    drawCircle();
+    moveMap(() => map.fitBounds(circle.getBounds(), {animate: false, padding: [20, 20]}));
+    search();
+  }
+
+  function drawCircle() {
+    clearCircle();
+    const [lat, lon, km] = state.area.at;
+    circle = L.circle([lat, lon], {radius: km * 1000, color: "#1f5fa8", weight: 1.5,
+                                   fillOpacity: 0.05, interactive: false}).addTo(map);
+  }
+
+  function clearCircle() {
+    if (circle) circle.remove();
+    circle = null;
+  }
+
+  function locate() {
+    if (!navigator.geolocation) {
+      message("This browser cannot share its location.", "error");
+      return;
+    }
+    message("Finding your location…");
+    navigator.geolocation.getCurrentPosition(
+      (pos) => { message(""); setPoint(pos.coords.latitude, pos.coords.longitude); },
+      (err) => message(`Location not available: ${err.message}`, "error"),
+      {enableHighAccuracy: false, timeout: 10000, maximumAge: 300000});
+  }
+
+  // ----------------------------------------------------------------- prices
+
+  async function search({fit = false} = {}) {
+    const params = {date: state.date, fuel: state.fuel, service: state.service,
+                    reliable: state.reliable ? "true" : "", suspect: state.suspect ? "true" : ""};
+    if (state.area && state.area.bbox) params.bbox = state.area.bbox.join(",");
+    if (state.area && state.area.at) [params.lat, params.lon, params.radius_km] = state.area.at;
+    const seq = ++pricesSeq;
+    writeHash();
+    busy(true);
+    try {
+      const result = await getJSON("prices", params);
+      if (seq !== pricesSeq) return;
+      data = result;
+      message("");
+      render(fit);
+    } catch (error) {
+      if (seq !== pricesSeq) return;
+      data = null;
+      rows = [];
+      markers.clearLayers();
+      $("summary").replaceChildren();
+      $("list").replaceChildren();
+      $("list-title").hidden = true;
+      if (error.status === 404 && error.body && ("previous" in error.body || "next" in error.body)) {
+        const {previous, next} = error.body;
+        message(`No prices for ${state.date}: that day is not in the database.`, "error",
+                previous && el("button", {type: "button", onclick: () => setDate(previous)}, `‹ ${previous}`),
+                next && el("button", {type: "button", onclick: () => setDate(next)}, `${next} ›`));
+      } else {
+        message(error.message, "error");
+      }
+    } finally {
+      if (seq === pricesSeq) busy(false);
+    }
+  }
+
+  /** The station's lowest price among those returned (suspect prices left out). */
+  function stationPrice(feature) {
+    const prices = feature.properties.prices.filter((p) => !p.suspect).map((p) => p.price);
+    return prices.length ? Math.min(...prices) : null;
+  }
+
+  function makeScale(sorted) {
+    if (!sorted.length) return null;
+    const q = (p) => sorted[Math.round(p * (sorted.length - 1))];
+    let lo = q(0.05), hi = q(0.95);
+    if (hi - lo < 0.01) { lo -= 0.005; hi += 0.005; }
+    const colour = (v) => {
+      const t = Math.min(1, Math.max(0, (v - lo) / (hi - lo))) * (RAMP.length - 1);
+      const i = Math.min(RAMP.length - 2, Math.floor(t));
+      const u = t - i;
+      return `rgb(${RAMP[i].map((c, k) => Math.round(c + (RAMP[i + 1][k] - c) * u)).join(",")})`;
+    };
+    return {lo, hi, colour};
+  }
+
+  function render(fit) {
+    markers.clearLayers();
+    rows = data.features.map((feature) => ({feature, price: stationPrice(feature)}));
+    scale = makeScale(rows.map((r) => r.price).filter((v) => v != null).sort((a, b) => a - b));
+    for (const row of rows) {
+      const p = row.feature.properties;
+      const [lon, lat] = row.feature.geometry.coordinates;
+      const untrustworthy = p.rating && p.rating.untrustworthy;
+      row.marker = L.circleMarker([lat, lon], {
+        radius: 7,
+        weight: untrustworthy ? 2 : 1,
+        color: untrustworthy ? "#222" : "#fff",
+        dashArray: untrustworthy ? "2 3" : null,
+        fillColor: row.price == null || !scale ? "#999" : scale.colour(row.price),
+        fillOpacity: untrustworthy ? 0.55 : 0.9,
+        bubblingMouseEvents: false,
+      });
+      row.marker.bindTooltip(el("span", {}, `${formatPrice(row.price)} · ${stationTitle(p)}`));
+      row.marker.on("click", () => showStation(p.station_id, false));
+      row.marker.addTo(markers);
+    }
+    rows.sort((a, b) => (a.price ?? Infinity) - (b.price ?? Infinity) || a.feature.id - b.feature.id);
+    if (fit && rows.length) {
+      moveMap(() => map.fitBounds(L.featureGroup(rows.map((r) => r.marker)).getBounds(),
+                                  {animate: false, padding: [20, 20], maxZoom: 15}));
+    }
+    renderSummary();
+    renderList();
+    highlight(state.station, false);
+  }
+
+  function renderSummary() {
+    const s = data.stats;
+    const unit = unitLabel((state.fuels.find((f) => f.code === state.fuel) ||
+                            state.fuels.find((f) => f.class === state.fuel) || {}).unit);
+    const parts = [
+      el("h2", {}, `${data.date} · ${$("fuel").selectedOptions[0].textContent.split(" – ")[0]}`),
+      el("p", {class: "stats"}, `${s.stations} stations, ${s.prices} prices` +
+         (s.without_location ? ` (${s.without_location} stations without coordinates not shown)` : "")),
+    ];
+    for (const [code, f] of Object.entries(s.by_fuel)) {
+      parts.push(el("p", {class: "stats muted"},
+        `${code}: lowest ${formatPrice(f.min)}, median ${formatPrice(f.median)}, highest ${formatPrice(f.max)} ${unit}`));
+    }
+    if (scale) {
+      parts.push(el("div", {class: "legend"},
+        el("div", {class: "bar"}),
+        el("div", {class: "ticks"},
+           el("span", {}, `≤ ${formatPrice(scale.lo)}`), el("span", {}, formatPrice((scale.lo + scale.hi) / 2)),
+           el("span", {}, `≥ ${formatPrice(scale.hi)} ${unit}`)),
+        el("div", {class: "key"}, "Colour: the station's lowest price. ", el("span", {class: "dashed-dot"}),
+           ` rated untrustworthy${data.rating_quarter ? ` in ${data.rating_quarter}` : ""}.`)));
+    }
+    if (!s.stations) parts.push(el("p", {}, "No station matches. Try another area, fuel or day."));
+    $("summary").replaceChildren(...parts);
+  }
+
+  function renderList() {
+    const shown = rows.slice(0, LIST_LIMIT);
+    $("list-title").hidden = !rows.length;
+    $("list-title").textContent = rows.length > LIST_LIMIT
+      ? `Cheapest ${LIST_LIMIT} of ${rows.length} stations` : "Stations, cheapest first";
+    $("list").replaceChildren(...shown.map((row) => {
+      const p = row.feature.properties;
+      const where = [p.address, p.municipality && `${p.municipality} (${p.province})`]
+        .filter(Boolean).join(", ");
+      const swatch = el("span", {class: "swatch"});
+      swatch.style.background = row.marker.options.fillColor;
+      return el("li", {"data-id": p.station_id, class: p.station_id === state.station ? "selected" : null},
+        el("button", {type: "button", onclick: () => showStation(p.station_id, true)},
+          el("span", {class: "price"}, swatch, formatPrice(row.price)),
+          el("span", {}, stationTitle(p), p.rating && p.rating.untrustworthy ? " ⚠" : ""),
+          el("span", {class: "sub"}, where,
+             p.distance_km != null ? ` · ${p.distance_km.toFixed(1)} km` : "")));
+    }));
+  }
+
+  // ---------------------------------------------------------------- station
+
+  function highlight(id, pan, fallback) {
+    if (ring) ring.remove();
+    ring = null;
+    for (const li of $("list").children) li.classList.toggle("selected", Number(li.dataset.id) === id);
+    if (!id) return;
+    const row = rows.find((r) => r.feature.id === id);
+    const latlng = row ? row.marker.getLatLng() : fallback;
+    if (!latlng) return;
+    ring = L.circleMarker(latlng, {radius: 12, color: "#111", weight: 3, fill: false,
+                                   interactive: false}).addTo(map);
+    if (pan) moveMap(() => map.setView(latlng, Math.max(map.getZoom(), 14), {animate: false}));
+  }
+
+  async function showStation(id, pan) {
+    state.station = id;
+    writeHash();
+    highlight(id, pan);
+    const box = $("station");
+    box.hidden = false;
+    box.replaceChildren(el("p", {class: "muted"}, "Loading the station…"));
+    const seq = ++stationSeq;
+    try {
+      const [station, history] = await Promise.all([
+        getJSON(`stations/${id}`, {date: state.date}),
+        getJSON(`stations/${id}/prices`, {from: addDays(state.date, 1 - HISTORY_DAYS), to: state.date,
+                                         fuel: state.fuel, service: state.service}),
+      ]);
+      if (seq !== stationSeq) return;
+      renderStation(station, history);
+      const d = station.details;
+      if (!ring && d && d.latitude != null) highlight(id, pan, L.latLng(d.latitude, d.longitude));
+    } catch (error) {
+      if (seq !== stationSeq) return;
+      box.replaceChildren(stationHead(`Station ${id}`), el("p", {class: "flag"}, error.message));
+    }
+    if (pan) box.scrollIntoView({block: "nearest", behavior: "smooth"});
+  }
+
+  function closeStation() {
+    state.station = null;
+    stationSeq++;
+    $("station").hidden = true;
+    highlight(null);
+    writeHash();
+  }
+
+  function stationHead(title) {
+    return el("div", {class: "head"}, el("h2", {}, title),
+              el("button", {type: "button", "aria-label": "Close", onclick: closeStation}, "×"));
+  }
+
+  function renderStation(st, history) {
+    const d = st.details || {};
+    const item = (label, value) => (value ? [el("dt", {}, label), el("dd", {}, value)] : []);
+    const rating = st.rating;
+    let ratingNode = null;
+    if (rating) {
+      ratingNode = el("div", {class: rating.untrustworthy ? "rating bad" : "rating"},
+        `${rating.untrustworthy ? "⚠ " : ""}${rating.quarter}: ${RATING_TEXT[rating.flag] || rating.flag}.`);
+    }
+    $("station").replaceChildren(
+      stationHead(stationTitle({...d, station_id: st.station_id})),
+      el("dl", {},
+        item("Address", [d.address, d.municipality && `${d.municipality} (${d.province})`].filter(Boolean).join(", ")),
+        item("Operator", d.operator),
+        item("Type", d.station_type),
+        item("Name", d.station_name),
+        item("Station id", String(st.station_id)),
+        item("Seen", st.first_seen && `${st.first_seen} to ${st.last_seen}`)),
+      ratingNode,
+      el("h3", {}, `Prices on ${st.date}`),
+      pricesTable(st),
+      el("h3", {}, `Last ${HISTORY_DAYS} days`),
+      chart(history, st.date));
+  }
+
+  function pricesTable(st) {
+    if (!st.prices.length) return el("p", {class: "muted"}, "No prices that day.");
+    const selected = new Set(state.fuels.filter((f) => f.code === state.fuel || f.class === state.fuel)
+                                        .map((f) => f.code));
+    const cutoff = addDays(st.date, -STALE_DAYS) + "T08:00:00";
+    return el("table", {},
+      el("thead", {}, el("tr", {}, el("th", {}, "Fuel"), el("th", {}, "Service"),
+                         el("th", {}, "Price"), el("th", {}, "Reported"))),
+      el("tbody", {}, st.prices.map((p) => {
+        const old = p.reported_at && p.reported_at < cutoff;
+        const match = selected.has(p.standard) &&
+          (state.service === "" || p.self_service === (state.service === "self"));
+        return el("tr", {class: match ? "match" : null},
+          el("td", {}, p.fuel, p.standard && p.standard !== p.fuel ? el("span", {class: "muted"}, ` ${p.standard}`) : null,
+             p.qc_flags.length ? el("div", {class: "flag"}, p.qc_flags.join(", ")) : null),
+          el("td", {}, p.self_service ? "self" : "attended"),
+          el("td", {class: "num"}, formatPrice(p.price)),
+          el("td", {class: old ? "old" : null,
+                    title: old ? `not updated for ${daysBetween(p.reported_at.slice(0, 10), st.date)} days` : null},
+             formatTime(p.reported_at)));
+      })));
+  }
+
+  /** A line per fuel name and service mode; gaps (days without data) break the line. */
+  function chart(history, day) {
+    const prices = history.prices;
+    if (!prices.length) return el("p", {class: "muted"}, "No prices for this fuel and service in the period.");
+    const W = 340, H = 150, L0 = 40, R0 = 8, T0 = 8, B0 = 20;
+    const span = Math.max(1, daysBetween(history.from, history.to));
+    const values = prices.map((p) => p.price);
+    let lo = Math.min(...values), hi = Math.max(...values);
+    if (hi - lo < 0.02) { lo -= 0.01; hi += 0.01; }
+    const x = (date) => L0 + (W - L0 - R0) * daysBetween(history.from, date) / span;
+    const y = (v) => T0 + (H - T0 - B0) * (hi - v) / (hi - lo);
+
+    const series = new Map();
+    for (const p of prices) {
+      const key = `${p.fuel}, ${p.self_service ? "self" : "attended"}`;
+      if (!series.has(key)) series.set(key, []);
+      series.get(key).push(p);
+    }
+    const plot = svg("svg", {viewBox: `0 0 ${W} ${H}`, role: "img",
+                             "aria-label": `Price history from ${history.from} to ${history.to}`});
+    for (const v of [lo, (lo + hi) / 2, hi]) {
+      plot.append(svg("line", {class: "grid", x1: L0, x2: W - R0, y1: y(v), y2: y(v)}),
+                  svg("text", {class: "axis", x: L0 - 4, y: y(v) + 3, "text-anchor": "end"}, v.toFixed(3)));
+    }
+    plot.append(svg("line", {class: "today", x1: x(day), x2: x(day), y1: T0, y2: H - B0}),
+                svg("text", {class: "axis", x: L0, y: H - 6}, history.from),
+                svg("text", {class: "axis", x: W - R0, y: H - 6, "text-anchor": "end"}, history.to));
+    const legend = el("ul");
+    [...series.entries()].forEach(([key, points], i) => {
+      const colour = SERIES_COLOURS[i % SERIES_COLOURS.length];
+      let segment = [];
+      const flush = () => {
+        if (segment.length === 1) {
+          plot.append(svg("circle", {cx: segment[0][0], cy: segment[0][1], r: 1.8, fill: colour}));
+        } else if (segment.length) {
+          plot.append(svg("polyline", {class: "series", stroke: colour,
+                                       points: segment.map((pt) => pt.join(",")).join(" ")}));
+        }
+        segment = [];
+      };
+      let previous = null;
+      for (const p of points) {
+        if (previous && daysBetween(previous, p.date) > 1) flush();
+        // a step line: the price holds until the next day's
+        if (segment.length) segment.push([x(p.date), segment[segment.length - 1][1]]);
+        segment.push([x(p.date), y(p.price)]);
+        previous = p.date;
+      }
+      flush();
+      const last = points[points.length - 1];
+      const swatch = el("span", {class: "swatch"});
+      swatch.style.background = colour;
+      legend.append(el("li", {}, swatch, `${key}: ${formatPrice(last.price)} on ${last.date}`));
+    });
+    return el("div", {class: "chart"}, plot, legend);
+  }
+
+  // ------------------------------------------------------------------- start
+
+  async function start() {
+    initMap();
+    bindForm();
+    readHash();
+    busy(true);
+    let dates, fuels;
+    try {
+      [dates, fuels] = await Promise.all([getJSON("dates"), getJSON("fuels")]);
+    } catch (error) {
+      message(`The API is not available: ${error.message}`, "error");
+      busy(false);
+      return;
+    }
+    busy(false);
+    state.days = dates.days;
+    state.fuels = fuels.fuels;
+    state.classes = fuels.classes;
+    if (!state.days.length) {
+      message("The database has no prices yet: the server is still loading them.");
+      return;
+    }
+    if (!state.date) state.date = dates.last;
+    fillForm();
+
+    const area = state.area;
+    if (area && area.bbox) {
+      const [w, s, e, n] = area.bbox;
+      moveMap(() => map.fitBounds([[s, w], [n, e]], {animate: false}));
+    } else if (area && area.at) {
+      drawCircle();
+      moveMap(() => map.fitBounds(circle.getBounds(), {animate: false, padding: [20, 20]}));
+    }
+    await search({fit: !area});
+    if (state.station) showStation(state.station, false);
+  }
+
+  document.addEventListener("DOMContentLoaded", start);
+})();

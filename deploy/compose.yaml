@@ -1,0 +1,83 @@
+# The fuel prices server: PostgreSQL, the worker that fills and updates it, and
+# the API that reads it (http://127.0.0.1:8000/api/).
+# See docs/server.md. From the repository root:
+#   cp deploy/.env.example deploy/.env      # then set the two passwords
+#   docker compose -f deploy/compose.yaml up -d --build
+#   docker compose -f deploy/compose.yaml logs -f worker
+name: fuel-prices
+
+services:
+  db:
+    # PostgreSQL 17 with PostGIS, for the location queries of the API (not needed by the worker)
+    image: postgis/postgis:17-3.5
+    environment:
+      POSTGRES_DB: fuel_prices
+      POSTGRES_USER: fuel
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+      FUEL_PRICES_READER_PASSWORD: ${FUEL_PRICES_READER_PASSWORD:?set FUEL_PRICES_READER_PASSWORD in deploy/.env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # creates the read-only role fuel_reader of the API (first start of the volume only)
+      - ./db-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fuel -d fuel_prices"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    # Not published on the host. To connect from the host, e.g. with psql, uncomment:
+    # ports:
+    #   - "127.0.0.1:5432:5432"
+
+  worker:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    environment:
+      FUEL_PRICES_DATABASE_URL: postgresql://fuel@db:5432/fuel_prices
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      FUEL_PRICES_PROVINCES: ${FUEL_PRICES_PROVINCES:-GO PN TS UD}
+      FUEL_PRICES_HISTORY_FROM: ${FUEL_PRICES_HISTORY_FROM:-2015-01-01}
+      FUEL_PRICES_DAILY_AT: ${FUEL_PRICES_DAILY_AT:-09:00}
+      FUEL_PRICES_WAIT_MINUTES: ${FUEL_PRICES_WAIT_MINUTES:-90}
+      FUEL_PRICES_RETRY_MINUTES: ${FUEL_PRICES_RETRY_MINUTES:-60}
+      FUEL_PRICES_JOBS: ${FUEL_PRICES_JOBS:-2}
+      FUEL_PRICES_DATA_DIR: /app/data
+    volumes:
+      - fuel_data:/app/data
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 2m
+
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    command: ["gunicorn", "--chdir", "api", "fuelapi.wsgi", "--bind", "0.0.0.0:8000",
+              "--workers", "${FUEL_PRICES_API_WORKERS:-3}", "--access-logfile", "-"]
+    environment:
+      FUEL_PRICES_API_DATABASE_URL: postgresql://fuel_reader@db:5432/fuel_prices
+      PGPASSWORD: ${FUEL_PRICES_READER_PASSWORD}
+      FUEL_PRICES_SCHEMA: ${FUEL_PRICES_SCHEMA:-fuel_prices_relational}
+      FUEL_PRICES_API_ALLOWED_HOSTS: ${FUEL_PRICES_API_ALLOWED_HOSTS:-localhost 127.0.0.1}
+      FUEL_PRICES_API_SECRET_KEY: ${FUEL_PRICES_API_SECRET_KEY:-}
+      FUEL_PRICES_UI_TILE_URL: ${FUEL_PRICES_UI_TILE_URL:-}
+      FUEL_PRICES_UI_TILE_ATTRIBUTION: ${FUEL_PRICES_UI_TILE_ATTRIBUTION:-}
+    ports:
+      - "127.0.0.1:${FUEL_PRICES_API_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5)"]
+      interval: 1m
+      timeout: 10s
+      start_period: 20s
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  fuel_data:
