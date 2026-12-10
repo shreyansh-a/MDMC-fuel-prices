@@ -130,8 +130,10 @@ def test_prices_of_a_day(db: dict, client: Client) -> None:
     lon, lat = feature["geometry"]["coordinates"]
     assert 12 < lon < 14.5 and 45.5 < lat < 47
     by_id = {f["id"]: f["properties"] for f in data["features"]}
-    assert by_id[db["bad"]]["rating"] == {"flag": "not updated", "untrustworthy": True, "location": None}
-    assert by_id[db["good"]]["rating"] == {"flag": "fine", "untrustworthy": False, "location": None}
+    assert by_id[db["bad"]]["rating"] == {"flag": "not updated", "untrustworthy": True, "location": None,
+                                             "location_reasons": None}
+    assert by_id[db["good"]]["rating"] == {"flag": "fine", "untrustworthy": False, "location": None,
+                                              "location_reasons": None}
     other = next(i for i in by_id if i not in (db["bad"], db["good"]))
     assert by_id[other]["rating"]["flag"] == "absent"
     e5 = data["stats"]["by_fuel"]["E5"]
@@ -326,12 +328,11 @@ def test_optimal_leaves_out_the_placeholder(db: dict, client: Client, road_grid:
 
 
 def test_location_check(db: dict, client: Client, road_grid: tuple[float, float]) -> None:
-    """A station whose location is likely wrong is marked in /api/prices and /api/stations
-    and left out of /api/optimal."""
+    """A station whose location is likely wrong is marked, with the reason, in /api/prices,
+    /api/stations and /api/optimal, and still ranked by /api/optimal."""
     lat, lon = road_grid
     query = {"lat": lat + 0.01, "lon": lon, "radius_km": 5, "fuel": "diesel", "service": "self"}
     before = _get(client, "/api/optimal", **query)
-    assert before["location_left_out"] == 0
     best = before["best"]
     conn = db["conn"]
     run = conn.execute("SELECT performance_run_id FROM daily_detail WHERE extraction_date = %s",
@@ -346,13 +347,13 @@ def test_location_check(db: dict, client: Client, road_grid: tuple[float, float]
                      "'likely wrong', %s)", (run, best, "point is in Udine"))
     try:
         after = _get(client, "/api/optimal", **query)
-        assert after["location_left_out"] == 1
-        assert best not in {s["station_id"] for s in after["stations"]}
-        assert after["count"] == before["count"] - 1
-        assert all(s["rating"] is None or s["rating"]["location"] is None for s in after["stations"])
+        assert after["count"] == before["count"] and after["best"] == best  # nothing left out
+        rating = after["stations"][0]["rating"]
+        assert rating["location"] == "likely wrong" and rating["location_reasons"] == "point is in Udine"
+        assert all(s["rating"] is None or s["rating"]["location"] is None for s in after["stations"][1:])
         near = _get(client, "/api/prices", **query)
         rating = next(f for f in near["features"] if f["id"] == best)["properties"]["rating"]
-        assert rating["location"] == "likely wrong"
+        assert rating["location"] == "likely wrong" and rating["location_reasons"] == "point is in Udine"
         station = _get(client, f"/api/stations/{best}", date=LAST)
         assert station["rating"]["location"] == "likely wrong"
         assert station["rating"]["location_reasons"] == "point is in Udine"

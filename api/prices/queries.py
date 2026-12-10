@@ -21,14 +21,11 @@ from django.db import connection
 PRICE_RANGE = (0.40, 5.00)  # EUR, as build_fuel_db.PRICE_RANGE (checked by tests/test_api.py)
 EARTH_RADIUS_KM = 6371.0088
 STATION_FIELDS = ["station_name", "brand", "operator", "station_type", "address", "municipality", "province"]
-# location_flag values saying the stored point is wrong (docs/station_flags.md#location-flag): the
-# optimal station leaves these stations out, as their distance and route would be wrong too
-LOCATION_WRONG = ("likely wrong", "corrected by hand")
 
 _RATING = """
     CASE WHEN pr.performance_run_id IS NULL THEN NULL ELSE coalesce(sp.flag, 'absent') END AS flag,
     coalesce(sp.untrustworthy, 0) = 1 AS untrustworthy, pr.quarter AS rating_quarter,
-    sp.location_flag"""
+    sp.location_flag, sp.location_reasons"""
 _RATING_JOINS = """
     JOIN daily_detail dd ON dd.extraction_date = fp.extraction_date
     LEFT JOIN performance_run pr ON pr.performance_run_id = dd.performance_run_id

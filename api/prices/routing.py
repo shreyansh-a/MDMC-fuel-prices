@@ -72,13 +72,18 @@ def stations_frame(rows: list[dict]):
 
     columns = ["station_id", "brand", "station_name", "address", "municipality", "province",
                "latitude", "longitude", "fuel_class", "fuel_name", "fuel_standard_name", "self_service",
-               "price", "reported_at", "flag", "untrustworthy", "location_flag"]
+               "price", "reported_at", "flag", "untrustworthy", "location_flag", "location_reasons"]
     df = pd.DataFrame([{c: r.get(c) for c in columns} for r in rows if r.get("fuel_class")], columns=columns)
     if df.empty:
         return df
     df[["latitude", "longitude", "price"]] = df[["latitude", "longitude", "price"]].astype(float)
     return (df.sort_values(["price", "station_id"]).drop_duplicates(["station_id", "fuel_class"])
             .reset_index(drop=True))
+
+
+def _text(value) -> str | None:
+    """A str as is; a missing value (None or NaN, as pandas may store it) as None."""
+    return value if isinstance(value, str) else None
 
 
 def optimal(rows: list[dict], lat: float, lon: float, radius_km: float, price_weight: float,
@@ -101,9 +106,8 @@ def optimal(rows: list[dict], lat: float, lon: float, radius_km: float, price_we
             "station_id": int(r.station_id), "brand": r.brand, "station_name": r.station_name,
             "address": r.address, "municipality": r.municipality, "province": r.province,
             "rating": None if r.flag is None else {"flag": r.flag, "untrustworthy": bool(r.untrustworthy),
-                                                   # a str, or a missing value (None or NaN)
-                                                   "location": r.location_flag if isinstance(r.location_flag, str)
-                                                   else None},
+                                                   "location": _text(r.location_flag),
+                                                   "location_reasons": _text(r.location_reasons)},
             "fuel": r.fuel_name, "standard": r.fuel_standard_name, "class": r.fuel_class,
             "self_service": r.self_service == 1, "price": float(r.price), "reported_at": r.reported_at,
             "straight_km": round(float(r.straight_km), 2), "drive_km": round(float(r.drive_km), 2),

@@ -144,7 +144,8 @@ GET /api/prices?date=2026-07-15&fuel=diesel&service=self&lat=45.6495&lon=13.7768
       "address": "FABIO SEVERO 2 34133",
       "municipality": "TRIESTE",
       "province": "TS",
-      "rating": {"flag": "fine", "untrustworthy": false, "location": "confirmed"},
+      "rating": {"flag": "fine", "untrustworthy": false, "location": "confirmed",
+                 "location_reasons": "on the map under its ID (12 m)"},
       "prices": [{
         "fuel": "Gasolio", "standard": "B7", "class": "diesel", "unit": "EUR/l",
         "self_service": true, "price": 2.049, "reported_at": "2026-07-14T13:04:29", "suspect": false
@@ -175,7 +176,7 @@ GET /api/prices?date=2026-07-15&fuel=diesel&service=self&lat=45.6495&lon=13.7768
 | `station_name`, `brand`, `operator` | as published; `station_name` is sometimes only a code |
 | `station_type` | as published: `Stradale` (road) or `Autostradale` (motorway); older archives also use `Strada Statale` and `Altro` |
 | `address`, `municipality`, `province` | as published |
-| `rating` | `{flag, untrustworthy, location}`, see [Ratings](#ratings-and-quality-flags); `null` if the day has no rating |
+| `rating` | `{flag, untrustworthy, location, location_reasons}`, see [Ratings](#ratings-and-quality-flags); `null` if the day has no rating |
 | `distance_km` | distance from the circle's centre (only with `lat`/`lon`/`radius_km`) |
 | `prices` | the station's prices that day, ordered by standard, fuel name, self before attended |
 
@@ -291,9 +292,9 @@ of the map) gives `drive_km` and `drive_min`. `score` is
 scaled 0–1 among the stations found (the price within its fuel class), so 1 is
 the cheapest and nearest. A station is ranked once per fuel class, with its
 cheapest price for the `fuel` and `service` asked; suspect prices are left out.
-So are the stations whose registered point is known to be wrong (`location`
-`likely wrong` or `corrected by hand`, see [Ratings](#ratings-and-quality-flags)):
-their distance and route would be wrong too. `location_left_out` counts them.
+Stations whose registered point is likely wrong are kept: their `rating.location`
+(`likely wrong` or `corrected by hand`, see [Ratings](#ratings-and-quality-flags))
+says so, as their distance and route may be wrong too.
 The route starts at `lat`, `lon` and ends at the station: its first and last legs
 are the straight lines to the nearest roads.
 
@@ -307,11 +308,12 @@ GET /api/optimal?lat=46.0637&lon=13.2346&radius_km=2&fuel=diesel&service=self&ro
   "origin": {"type": "Point", "coordinates": [13.2346, 46.0637]},
   "radius_km": 2.0, "price_weight": 0.5,
   "filters": {"fuel": ["B7", "XTL"], "service": "self", "reliable": false},
-  "count": 18, "location_left_out": 0, "best": 15815,
+  "count": 18, "best": 15815,
   "stations": [
     {"station_id": 15815, "brand": "Api-Ip", "station_name": "Covacich snc",
      "address": "Via Marsala 29 33100", "municipality": "UDINE", "province": "UD",
-     "rating": {"flag": "both", "untrustworthy": true, "location": "likely ok"},
+     "rating": {"flag": "both", "untrustworthy": true, "location": "likely ok",
+                "location_reasons": "same brand mapped 9 m away (Api-Ip)"},
      "fuel": "Gasolio Oro Diesel", "standard": "B7", "class": "diesel", "self_service": true,
      "price": 1.597, "reported_at": "2025-05-14T07:23:23",
      "straight_km": 1.31, "drive_km": 1.49, "drive_min": 2.0, "score": 0.897,
@@ -402,9 +404,8 @@ station can publish reliable prices from a wrong point.
 | `verified by hand` | checked by hand and right |
 | `null` | not checked |
 
-`/api/stations/<id>` adds `location_reasons`, what led to it (e.g. "point is in
-Udine, not Pordenone"). `/api/optimal` leaves out `likely wrong` and
-`corrected by hand`.
+`location_reasons` says what led to it (e.g. "point is in Udine, not Pordenone").
+No station is left out for its location, in any endpoint.
 
 **Quality flags** (`qc_flags`) mark problems found when the raw files were
 cleaned: placeholder prices, unreadable or future dates, prices older than a

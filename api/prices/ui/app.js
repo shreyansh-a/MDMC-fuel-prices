@@ -35,17 +35,16 @@
     "too few days": "not rated: too few days with prices",
     "absent": "not rated: no prices in that quarter",
   };
-  // location check of the registered point (docs/station_flags.md#location-flag); the two
-  // "wrong" values are left out of the best stations by the API (queries.LOCATION_WRONG)
+  // location check of the registered point (docs/station_flags.md#location-flag): the stations
+  // whose point is likely wrong are shown and ranked as the others, marked with PLACE_MARK
   const LOCATION_WRONG = new Set(["likely wrong", "corrected by hand"]);
   const LOCATION_TEXT = {
     "confirmed": "location confirmed on OpenStreetMap",
     "likely ok": "location likely right: a station of the same brand is mapped there",
     "check": "location not confirmed: check it on a map",
-    "likely wrong": "the location on the map is likely wrong, so its distance and route may be too; " +
-                    "left out of the best stations",
-    "corrected by hand": "the location on the map is wrong (the right one is in our corrections list); " +
-                         "left out of the best stations",
+    "likely wrong": "the location on the map is likely wrong, so its distance and route may be too",
+    "corrected by hand": "the location on the map is wrong (the right one is in our corrections list), " +
+                         "so its distance and route may be too",
     "verified by hand": "location checked by hand",
   };
   const PLACE_MARK = " 📍?";         // after the name of a station whose location is likely wrong
@@ -547,22 +546,19 @@
           `${PREFER_TEXT[String(optimal.price_weight)] || `price weight ${optimal.price_weight}`}.`
         : `No station reachable by road within ${optimal.radius_km} km for this fuel.`),
     ];
-    if (optimal.location_left_out) {
-      const n = optimal.location_left_out;
-      parts.push(el("p", {class: "muted"}, `${n} station${n === 1 ? "" : "s"} left out: ` +
-        `${n === 1 ? "its location" : "their location"} on the map is likely wrong (${PLACE_MARK.trim()}).`));
-    }
+
     if (shown.length) {
       parts.push(el("ol", {class: "optimal-list"}, shown.map((s, i) => el("li",
         {"data-id": s.station_id, class: s.station_id === routeStation ? "selected" : null},
         el("button", {type: "button", onclick: () => showStation(s.station_id, false),
                       title: "Show the route and the station"},
           el("span", {class: "price"}, formatPrice(s.price)),
-          el("span", {}, stationTitle(s), s.rating && s.rating.untrustworthy ? " ⚠" : "",
+          el("span", {}, stationTitle(s), s.rating && s.rating.untrustworthy ? " ⚠" : "", placeMark(s.rating),
              i === 0 ? el("span", {class: "badge"}, "best") : null),
           el("span", {class: "sub"},
              `${s.drive_km.toFixed(1)} km, ${Math.max(1, Math.round(s.drive_min))} min by road · ` +
-             `${s.fuel}${s.self_service ? " self" : " attended"}`))))));
+             `${s.fuel}${s.self_service ? " self" : " attended"}`),
+          placeMark(s.rating) ? el("span", {class: "sub place"}, placeNote(s.rating)) : null)))));
     }
     $("optimal").replaceChildren(...parts);
   }
@@ -658,6 +654,12 @@
     return rating && LOCATION_WRONG.has(rating.location) ? PLACE_MARK : "";
   }
 
+  /** "Location likely wrong: <reason>" for a station marked by placeMark. */
+  function placeNote(rating) {
+    return `${PLACE_MARK.trim()} Location likely wrong` +
+           (rating.location_reasons ? `: ${rating.location_reasons}` : "");
+  }
+
   function render(fit) {
     markers.clearLayers();
     rows = data.features.map((feature) => ({feature, price: stationPrice(feature)}));
@@ -675,7 +677,8 @@
         fillOpacity: untrustworthy ? 0.55 : 0.9,
         bubblingMouseEvents: false,
       });
-      row.marker.bindTooltip(el("span", {}, `${formatPrice(row.price)} · ${stationTitle(p)}${placeMark(p.rating)}`));
+      row.marker.bindTooltip(el("span", {}, `${formatPrice(row.price)} · ${stationTitle(p)}`,
+        placeMark(p.rating) ? [el("br"), placeNote(p.rating)] : null));
       row.marker.on("click", () => showStation(p.station_id, false));
       row.marker.addTo(markers);
     }
@@ -733,7 +736,8 @@
           el("span", {class: "price"}, swatch, formatPrice(row.price)),
           el("span", {}, stationTitle(p), p.rating && p.rating.untrustworthy ? " ⚠" : "", placeMark(p.rating)),
           el("span", {class: "sub"}, where,
-             p.distance_km != null ? ` · ${p.distance_km.toFixed(1)} km` : "")));
+             p.distance_km != null ? ` · ${p.distance_km.toFixed(1)} km` : ""),
+          placeMark(p.rating) ? el("span", {class: "sub place"}, placeNote(p.rating)) : null));
     }));
   }
 

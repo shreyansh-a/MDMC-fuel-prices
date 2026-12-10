@@ -227,7 +227,8 @@ def prices(request: HttpRequest) -> dict:
             props = {"station_id": r["station_id"], **{f: r[f] for f in queries.STATION_FIELDS},
                      "rating": None if r["flag"] is None else {"flag": r["flag"],
                                                                "untrustworthy": r["untrustworthy"],
-                                                               "location": r["location_flag"]},
+                                                               "location": r["location_flag"],
+                                                               "location_reasons": r["location_reasons"]},
                      "prices": []}
             if "distance_km" in r:
                 props["distance_km"] = round(float(r["distance_km"]), 2)
@@ -265,10 +266,9 @@ def optimal(request: HttpRequest) -> dict:
     (default latest), fuel, service (self|attended), reliable, price_weight (0-1,
     default 0.5: 1 ranks by price only, 0 by distance only), routes (how many of
     the best stations get their route, default 5, at most 100). Suspect prices are
-    left out, and so are the stations whose stored point is known to be wrong
-    (location_flag in queries.LOCATION_WRONG: their distance and route would be
-    wrong too), counted in location_left_out. A station is ranked once per fuel
-    class, with its cheapest price.
+    left out. A station is ranked once per fuel class, with its cheapest price.
+    Every station is kept, also those whose location is likely wrong: rating.location
+    says so, and the map marks them.
     """
     lat, lon = _number(request, "lat"), _number(request, "lon")
     if lat is None or lon is None:
@@ -291,8 +291,6 @@ def optimal(request: HttpRequest) -> dict:
     standards, service, reliable = _standards(request), _service(request), _flag(request, "reliable")
     rows = [r for r in queries.day_prices(day, standards, service, queries.Circle(lat, lon, radius), reliable)
             if not r["suspect"]]
-    wrong_place = {r["station_id"] for r in rows if r["location_flag"] in queries.LOCATION_WRONG}
-    rows = [r for r in rows if r["station_id"] not in wrong_place]
     found = routing.optimal(rows, lat, lon, radius, weight, int(routes))
     return {
         "date": day.isoformat(),
@@ -301,7 +299,6 @@ def optimal(request: HttpRequest) -> dict:
         "price_weight": weight,
         "filters": {"fuel": standards, "service": request.GET.get("service") or None, "reliable": reliable},
         "count": len(found),
-        "location_left_out": len(wrong_place),
         "best": found[0]["station_id"] if found else None,
         "stations": found,
     }

@@ -162,8 +162,8 @@ table yet.
 The relational database stores it in `station_performance.location_flag` and
 `location_reasons`, read straight from the `station_locations-YYYYQN` file
 (`src/build_relational_db.py`, `src/daily_relational_db.py`; filled whenever the
-file appears, even after the quarter's run was stored). The map shows it and the
-optimal station leaves out the stations whose point is known to be wrong
+file appears, even after the quarter's run was stored). The map marks the
+stations whose point is likely wrong, with the reason, and leaves none out
 ([`map.md`](map.md#station-locations)).
 
 ## Limitations

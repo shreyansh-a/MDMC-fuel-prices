@@ -29,7 +29,8 @@ fuel and service chosen: blue is cheap, red expensive. The scale runs from the
 not flatten it; the legend gives its ends. A **dashed outline** marks a station
 rated untrustworthy in the quarter before ([ratings](api.md#ratings-and-quality-flags)).
 Grey dots have only suspect prices. A **📍?** after a name marks a station whose
-location on the map is likely wrong ([station locations](#station-locations)).
+location on the map is likely wrong, with the reason in the list and when the
+mouse is over its dot ([station locations](#station-locations)).
 
 **The list** shows the 100 cheapest stations of the search; click one to see it.
 
@@ -47,8 +48,9 @@ is the start. Click one of the five (in the box or on the map) to see its route
 highlighted instead; its details open below. Closing the station goes back to
 the best route. Routes are found within 25 km: with a larger radius the box
 asks for a smaller one. A ⚠ marks a station rated untrustworthy: tick
-**Only reliable stations** to leave them out. Stations whose location is
-likely wrong are always left out, and the box says how many.
+**Only reliable stations** to leave them out. A **📍?** marks a station whose
+location is likely wrong, with the reason: it is ranked as the others, but its
+distance and route may be wrong.
 
 **A station** shows:
 
@@ -70,11 +72,15 @@ Pordenone, for example, sits in Udine on the map. Each quarter the registered
 coordinates are checked against OpenStreetMap and the registry
 ([station_flags.md](station_flags.md#location-flag)), and the map shows the result:
 
-| Location check | On the map | Best by price and distance |
-|---|---|---|
-| likely wrong, corrected by hand | **📍?** after the name; red note in the station's details, with the reason | left out: its distance and route would be wrong |
-| check | a note in the station's details | kept |
-| confirmed, likely ok, verified by hand, not checked | nothing | kept |
+| Location check | On the map |
+|---|---|
+| likely wrong, corrected by hand | **📍?** after the name and "Location likely wrong: <reason>" in the lists, the best stations and the dot's tooltip; a red note in the station's details |
+| check | a note in the station's details, with the reason |
+| confirmed, likely ok, verified by hand | a note in the station's details |
+| not checked | nothing |
+
+No station is left out for its location: a station marked 📍? is ranked as the
+others among the best stations, but its distance and route may be wrong.
 
 The dot stays where the station is registered: for the stations corrected by
 hand, the right point is in `docs/station_corrections.csv` but is not applied to
