@@ -2,8 +2,9 @@
  * and in a list sorted by price, with each station's details and price history.
  * Reads only the JSON API (docs/api.md). The state is kept in the URL fragment, e.g.
  *   /#date=2026-07-15&fuel=B7&service=self&at=45.6495,13.7768,5&station=46821
- * so that a view can be bookmarked or shared; `date` is left out on the latest day, so a
- * reload shows the newest day loaded. No build step: plain JavaScript and Leaflet.
+ * so that a view can be bookmarked or shared; `date` is left out on the default day, today
+ * (Rome time). MIMIT publishes a day's prices the next morning, so until then today shows
+ * the latest prices loaded, labelled as such. No build step: plain JavaScript and Leaflet.
  * Around a point, every new position (a click, the browser's location as it changes)
  * also asks /api/optimal for the best stations by price and driving distance, and the
  * route to the best one (or to the station selected) is drawn on the map. The address
@@ -133,6 +134,9 @@
   function busy(on) { document.body.classList.toggle("busy", on); }
 
   const latestDay = () => state.days[state.days.length - 1] || null;
+  const romeToday = () => new Intl.DateTimeFormat("en-CA", {timeZone: "Europe/Rome"}).format(new Date());
+  /** The day whose prices are shown for `day`: today, before MIMIT publishes it, the latest loaded. */
+  const dataDay = (day) => (state.lastLoaded && day > state.lastLoaded ? state.lastLoaded : day);
 
   /** The label of a "Best station" choice (index.html), undefined for an unknown value. */
   const preferText = (value) => [...$("prefer").options].find((o) => o.value === value)?.textContent;
@@ -221,9 +225,10 @@
     $("prev-day").disabled = !state.days.some((d) => d < state.date);
     $("next-day").disabled = !state.days.some((d) => d > state.date);
     const latest = latestDay();
-    $("date-hint").textContent = state.date === latest
-      ? "Latest day loaded: MIMIT publishes each day's prices the next morning."
-      : `Latest day loaded: ${latest}.`;
+    $("date-hint").textContent = state.date !== latest ? `Today: ${latest}.`
+      : latest > state.lastLoaded ? `Today: the latest prices, reported to MIMIT up to ${state.lastLoaded} ` +
+        "08:00 (MIMIT publishes each day's prices the next morning)."
+      : "Today.";
   }
 
   function setDate(day) {
@@ -502,7 +507,7 @@
     box.replaceChildren(head, el("p", {class: "muted"}, "Finding the routes…"));
     try {
       const result = await getJSON("optimal", {
-        lat, lon, radius_km: km, date: state.date, fuel: state.fuel, service: state.service,
+        lat, lon, radius_km: km, date: dataDay(state.date), fuel: state.fuel, service: state.service,
         reliable: state.reliable ? "true" : "", price_weight: state.prefer, routes: OPTIMAL_LIMIT});
       if (seq !== optimalSeq) return;
       optimal = result;
@@ -595,7 +600,7 @@
   // ----------------------------------------------------------------- prices
 
   async function search({fit = false, routes = true} = {}) {
-    const params = {date: state.date, fuel: state.fuel, service: state.service,
+    const params = {date: dataDay(state.date), fuel: state.fuel, service: state.service,
                     reliable: state.reliable ? "true" : "", suspect: state.suspect ? "true" : ""};
     if (state.area && state.area.bbox) params.bbox = state.area.bbox.join(",");
     if (state.area && state.area.at) [params.lat, params.lon, params.radius_km] = state.area.at;
@@ -687,7 +692,8 @@
     const unit = unitLabel((state.fuels.find((f) => f.code === state.fuel) ||
                             state.fuels.find((f) => f.class === state.fuel) || {}).unit);
     const parts = [
-      el("h2", {}, `${data.date} · ${$("fuel").selectedOptions[0].textContent.split(" – ")[0]}`),
+      el("h2", {}, `${data.date === state.date ? data.date : `Today, ${state.date} (latest prices: ${data.date})`}` +
+         ` · ${$("fuel").selectedOptions[0].textContent.split(" – ")[0]}`),
       el("p", {class: "stats"}, `${s.stations} stations, ${s.prices} prices` +
          (s.without_location ? ` (${s.without_location} stations without coordinates not shown)` : "")),
     ];
@@ -754,8 +760,9 @@
     const seq = ++stationSeq;
     try {
       const [station, history] = await Promise.all([
-        getJSON(`stations/${id}`, {date: state.date}),
-        getJSON(`stations/${id}/prices`, {from: addDays(state.date, 1 - HISTORY_DAYS), to: state.date,
+        getJSON(`stations/${id}`, {date: dataDay(state.date)}),
+        getJSON(`stations/${id}/prices`, {from: addDays(dataDay(state.date), 1 - HISTORY_DAYS),
+                                         to: dataDay(state.date),
                                          fuel: state.fuel, service: state.service}),
       ]);
       if (seq !== stationSeq) return;
@@ -911,7 +918,10 @@
       message("The database has no prices yet: the server is still loading them.");
       return;
     }
-    if (!state.date) state.date = dates.last;
+    state.lastLoaded = dates.last;
+    const today = romeToday();
+    if (today > dates.last) state.days.push(today);  // today, before its prices are published
+    if (!state.date) state.date = latestDay();
     fillForm();
 
     const area = state.area;

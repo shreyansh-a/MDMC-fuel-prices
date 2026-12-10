@@ -69,7 +69,7 @@ http://127.0.0.1:8000/#date=2026-07-15&fuel=diesel&service=self&at=45.6495,13.77
 
 | In the link | |
 |---|---|
-| `date`, `fuel`, `service` | as in the controls (`service=` empty for both); `date` is left out on the latest day, so the link always opens the newest day loaded |
+| `date`, `fuel`, `service` | as in the controls (`service=` empty for both); `date` is left out on the default day, today: before MIMIT publishes today's prices (the next morning), today shows the latest prices loaded, labelled as such |
 | `reliable=1`, `suspect=1` | the two checkboxes |
 | `bbox=min_lon,min_lat,max_lon,max_lat` | a map-view search |
 | `at=lat,lon,km` | a search around a point |
