@@ -100,7 +100,7 @@ A new day is published each morning around 08:45 Rome time.
 ## Team
 
 MDMC applied AI project: Shreyansh Agrawal, Sergio Senci, Peace Udoka Success,
-Abasitewen.
+Federica Conte, Abasitewen.
 
 ## Activity log
 
