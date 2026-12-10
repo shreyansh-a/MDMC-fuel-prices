@@ -7,6 +7,7 @@ Usage:
 
 from __future__ import annotations
 
+import datetime as dt
 import gzip
 import sys
 from pathlib import Path
@@ -88,3 +89,21 @@ def test_check_locations_uses_cache(tmp_path):
     out = lc.check_locations(df, cache=cache)  # no web request: the station is in the cache
     assert out.loc[0, "verdict"].startswith("confirmed")
 
+
+
+def test_lower_case_provinces(tmp_path, monkeypatch):
+    """Province codes in lower case give the same files as in upper case, and load back."""
+    registry = ("idImpianto;Gestore;Bandiera;Tipo Impianto;Nome Impianto;Indirizzo;Comune;Provincia;Latitudine;Longitudine\n"
+                "1;Op;Esso;Stradale;A;Via 1;TRIESTE;TS;45.6;13.7\n2;Op;Q8;Stradale;B;Via 2;MILANO;MI;45.4;9.1\n")
+    prices = ("idImpianto;descCarburante;prezzo;isSelf;dtComu\n"
+              "1;Benzina;1,600;1;01/01/2015 07:00:00\n2;Benzina;1,700;1;01/01/2015 07:00:00\n")
+    monkeypatch.setattr(ih, "_stream_members", lambda dataset, year, quarter: iter(
+        [(dt.date(2015, 1, 1), (registry if dataset.startswith("anagrafica") else prices).splitlines())]))
+    stations_file = ih.fetch_stations(2015, 1, ["ts", "go"], tmp_path)
+    prices_file = ih.fetch_prices(2015, 1, {"1"}, ["ts", "go"], tmp_path)
+    assert stations_file.name == "stations-2015Q1-GO_TS.tsv"
+    assert prices_file.name == "prices-2015Q1-GO_TS.tsv.gz"
+    for provinces in (["ts", "go"], ["TS", "GO"]):
+        loaded, stations = ih.load_history(provinces, tmp_path)
+        assert loaded["station_id"].tolist() == [1] and loaded["price"].tolist() == pytest.approx([1.6])
+        assert stations.index.tolist() == [1] and stations.loc[1, "province"] == "TS"

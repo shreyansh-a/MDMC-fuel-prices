@@ -103,7 +103,7 @@ def read_registry(path: Path | str) -> pd.DataFrame:
 
 
 def _registry_files(provinces, data_dir: Path) -> list[Path]:
-    sfx = "-" + "_".join(sorted(provinces))
+    sfx = "-" + "_".join(sorted({p.upper() for p in provinces}))  # src/ingest.py names files in upper case
     return sorted(Path(data_dir).glob(f"anagrafica_impianti_attivi-????????{sfx}.csv"))
 
 
@@ -477,7 +477,7 @@ def check_stations(st: pd.DataFrame, hist: pd.DataFrame, offline: bool = False, 
 def location_flags_path(label: str, provinces=FVG_PROVINCES, flags_dir: Path = DATA_DIR / "flags") -> Path:
     """data/flags/station_locations-YYYYQN-<PROV_...>.csv: the location flags of a quarter, read by
     src/station_flags.py and by the relational database (station_performance.location_flag)."""
-    return Path(flags_dir) / f"station_locations-{label}-{'_'.join(sorted(p.upper() for p in provinces))}.csv"
+    return Path(flags_dir) / f"station_locations-{label}-{'_'.join(sorted({p.upper() for p in provinces}))}.csv"
 
 
 def write_location_flags(result: pd.DataFrame, label: str, provinces=FVG_PROVINCES,
@@ -545,7 +545,10 @@ def audit(provinces=FVG_PROVINCES, offline: bool = False, refresh_map: bool = Fa
     (their latest details in the quarter, compared with that quarter's records), and also
     save data/flags/station_locations-YYYYQN-<PROV_...>.csv, the file src/station_flags.py
     reads for its `location_flag` column.
+
+    Province codes may be given in any case ("ts" = "TS").
     """
+    provinces = sorted({p.upper() for p in provinces})
     if for_quarter:
         st, day = quarter_stations(*for_quarter, provinces, data_dir)
         quarter = quarter or for_quarter
