@@ -90,3 +90,16 @@ def test_last_finished_quarter():
     assert la.last_finished_quarter(dt.date(2026, 12, 8)) == (2026, 3)
     assert la.last_finished_quarter(dt.date(2027, 2, 1)) == (2026, 4)
     assert la.last_finished_quarter(dt.date(2026, 4, 1)) == (2026, 1)
+
+
+def test_hand_check_reasons() -> None:
+    """A hand-checked station's reason is about its registered point, the one on the map."""
+    fixes = pd.DataFrame({"station_id": ["1", "3"], "field": ["verified", "verified"],
+                          "corrected_value": ["coordinates corrected", "location ok"]})
+    st = pd.DataFrame({"station_id": ["1", "2", "3"], "hand_check": ["corrected", "corrected", "verified"],
+                       "latitude": [45.8963, 45.6, 46.0], "longitude": [13.4110, 13.7, 12.6],
+                       "latitude_registry": [45.9028, 45.6, 46.0], "longitude_registry": [13.2203, 13.7, 12.6]})
+    assert la.hand_check_reasons(st, fixes).tolist() == [
+        "registered point is 14.8 km from the station (checked by hand)",
+        "registered address wrong (checked by hand)",
+        "checked by hand (location ok)"]
