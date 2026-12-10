@@ -5,6 +5,10 @@ the stations on a map, coloured by price, with a list sorted from the cheapest.
 Click a station for its details, all its prices that day, its rating, and its
 price over the last 90 days.
 
+The **Price trends** link opens **/insights**: the monthly mean price by
+province since 2015, with its middle half of stations and the events that moved
+prices ([`/api/insights`](api.md#get-apiinsights)).
+
 On the server it is served by the `api` service at **http://127.0.0.1:8000/**
 ([server.md](server.md)). Code in [`api/prices/ui/`](../api/prices/ui/).
 

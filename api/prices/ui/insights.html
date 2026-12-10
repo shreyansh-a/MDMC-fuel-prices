@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fuel price trends</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Ccircle cx=%228%22 cy=%228%22 r=%227%22 fill=%22%231f5fa8%22/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/ui/app.css?v={version}">
+<script src="/ui/insights.js?v={version}" defer></script>
+</head>
+<body class="insights">
+<main>
+  <header>
+    <h1>Fuel prices in Friuli Venezia Giulia</h1>
+    <p class="muted">Monthly mean price by province, from MIMIT open data · <a href="/">Map</a></p>
+  </header>
+
+  <form id="filters" autocomplete="off">
+    <div class="field">
+      <label for="level">Fuel selection</label>
+      <select id="level">
+        <option value="class" selected>Fuel class</option>
+        <option value="standard">Specific fuel</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="fuel">Fuel</label>
+      <select id="fuel"></select>
+    </div>
+    <div class="field">
+      <label for="service">Service type</label>
+      <select id="service">
+        <option value="" selected>All</option>
+        <option value="self">Self-service</option>
+        <option value="attended">Full-service</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="station-type">Station type</label>
+      <select id="station-type"><option value="" selected>All</option></select>
+    </div>
+    <div class="field">
+      <label for="from">Date range</label>
+      <div class="row">
+        <select id="from" aria-label="From"></select>
+        <span>to</span>
+        <select id="to" aria-label="To"></select>
+      </div>
+    </div>
+  </form>
+
+  <p id="message" role="status"></p>
+  <figure id="trend">
+    <div id="plot"></div>
+    <figcaption class="hint">Lines: the mean over the province's stations, each counting once. Band: the
+      middle half of the stations (25th to 75th percentile). Dashed lines: events that moved fuel prices,
+      numbered as in the list below: point at one to highlight it, untick it to hide it.</figcaption>
+  </figure>
+</main>
+</body>
+</html>

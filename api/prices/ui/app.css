@@ -216,3 +216,45 @@ footer { margin-top: 20px; font-size: 12px; }
   #panel { width: 100%; height: 50%; border-right: 0; border-top: 1px solid var(--line); }
   #map { height: 50%; flex: none; }
 }
+
+/* Price trends page (insights.html, insights.js) */
+body.insights { display: block; height: auto; }
+body.insights main { max-width: 1100px; margin: 0 auto; padding: 16px; }
+body.insights #filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0 12px; }
+body.insights #filters select { width: 100%; }
+body.insights #filters .row select { width: auto; flex: 1; }
+#message { min-height: 1.4em; margin: 4px 0; color: var(--muted); }
+#message.error { color: var(--warn); }
+#trend { margin: 0; }
+#plot { position: relative; }
+#plot svg { width: 100%; height: auto; display: block; }
+#plot .axis { font-size: 12px; fill: var(--muted); }
+#plot .grid { stroke: var(--line); stroke-width: 1; }
+#plot .band { fill-opacity: .15; stroke: none; }
+#plot .series { fill: none; stroke-width: 2; }
+#plot .guide { stroke: var(--muted); stroke-width: 1; }
+#plot .overlay { fill: transparent; }
+#plot .event { cursor: help; }
+#plot .event line { stroke: #666; stroke-width: 1; stroke-dasharray: 5 4; }
+#plot .event line.hit { stroke: transparent; stroke-width: 9; stroke-dasharray: none; }
+#plot .event circle { fill: #444; }
+#plot .event text { fill: #fff; font-size: 10px; font-weight: 700; }
+#plot .event.on line:not(.hit) { stroke: #111; stroke-width: 2; }
+#plot .event.on circle { fill: var(--accent); }
+.events { list-style: none; padding: 0; margin: 8px 0; columns: 2 320px; column-gap: 24px; font-size: 13px; }
+.events li { padding: 2px 4px; border-radius: 4px; break-inside: avoid; }
+.events label { cursor: pointer; }
+.events input { margin: 0 6px 0 0; vertical-align: -2px; }
+.events li:has(input:not(:checked)) { opacity: .55; }
+.events li.on { background: var(--bg-soft); }
+.events .muted { margin-right: 6px; }
+.badge-number {
+  display: inline-block; min-width: 18px; margin-right: 6px; border-radius: 9px; text-align: center;
+  background: #444; color: #fff; font-size: 11px; font-weight: 700;
+}
+.events li.on .badge-number { background: var(--accent); }
+#plot .tip {
+  position: absolute; pointer-events: none; padding: 6px 8px; font-size: 12px; white-space: nowrap;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 2px 8px rgba(0, 0, 0, .15);
+}
+.legend-row { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 0; margin: 6px 0; }

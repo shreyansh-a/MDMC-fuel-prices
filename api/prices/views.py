@@ -8,6 +8,7 @@
 /api/stations/<id>/prices        a station's prices over a period
 /api/optimal                     around a point: the best stations by price and driving distance, with routes
 /api/geocode                     address suggestions while typing, for the map's search bar
+/api/insights                    monthly prices by province since 2015, with events that moved them
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from django.http import HttpRequest, JsonResponse
 from django.utils.cache import patch_cache_control
 from django.views.decorators.http import require_GET
 
-from . import geocode, queries, routing
+from . import geocode, insights, queries, routing
 from .models import DailyDetail, FuelStandard, Station, StationVersion
 
 log = logging.getLogger(__name__)
@@ -73,6 +74,10 @@ def api(view: Callable | None = None, *, max_age: int = CACHE_SECONDS) -> Callab
             return JsonResponse({"error": "database unavailable"}, status=503)
         except (routing.RoadMapUnavailable, geocode.GeocoderUnavailable) as e:
             return JsonResponse({"error": str(e)}, status=503)
+        except insights.NotReady as e:
+            response = JsonResponse({"error": str(e)}, status=503)
+            response["Retry-After"] = "15"
+            return response
         if max_age:
             patch_cache_control(response, public=True, max_age=max_age)
         else:
@@ -380,3 +385,32 @@ def station_prices(request: HttpRequest, station_id: int) -> dict:
     rows = queries.station_history(station_id, start, end, _standards(request), _service(request))
     return {"station_id": station_id, "from": start.isoformat(), "to": end.isoformat(),
             "prices": [r | {"date": r["date"].isoformat()} for r in rows]}
+
+
+@api
+def insights_view(request: HttpRequest) -> dict:
+    """Monthly prices by province, as the Shiny app of deploy/price_trend_plots (see
+    api/prices/insights.py). Parameters: level (class|standard, default class), fuel (a
+    class or a standard of that level, default diesel), service (self|attended), station_type
+    (one of station_types; absent: all). 503 while the monthly prices are first prepared.
+    """
+    level = request.GET.get("level") or "class"
+    if level not in ("class", "standard"):
+        raise BadRequest(f"level: expected class or standard, got {level!r}")
+    fuels = list(FuelStandard.objects.values_list("fuel_standard_name", "fuel_class", "unit"))
+    choices = {(code if level == "standard" else cls): unit for code, cls, unit in fuels}
+    fuel = request.GET.get("fuel") or "diesel"
+    if fuel not in choices:
+        raise BadRequest(f"fuel: expected one of {', '.join(sorted(choices))} with level={level}, got {fuel!r}")
+    service = _service(request)
+    table = insights.station_months(_latest_day())
+    types = sorted(table["station_type"].unique())
+    station_type = request.GET.get("station_type") or None
+    if station_type is not None and station_type not in types:
+        raise BadRequest(f"station_type: expected one of {', '.join(types)}, got {station_type!r}")
+    return {
+        "level": level, "fuel": fuel, "unit": choices[fuel], "service": request.GET.get("service") or None,
+        "station_type": station_type, "station_types": types,
+        "provinces": insights.province_months(table, level, fuel, service, station_type),
+        "events": [{"date": d, "event": e} for d, e in insights.EVENTS],
+    }

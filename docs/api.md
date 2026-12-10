@@ -377,6 +377,46 @@ GET /api/geocode?q=via+aquileia+udine&lat=46.06&lon=13.23
               "type": "street"}]}
 ```
 
+## `GET /api/insights`
+
+Monthly prices by province since 2015, with the events that moved them: the
+Shiny app of the `price_trend_plots` branch (`deploy/price_trend_plots/app.R`)
+on the database, drawn by the page **http://127.0.0.1:8000/insights**.
+
+| Parameter | Default | |
+|---|---|---|
+| `level` | `class` | `class` or `standard` |
+| `fuel` | `diesel` | a class (`diesel`, `petrol`, `lpg`, `natural_gas`) or, with `level=standard`, a standard (`B7`, `E5`, ...) |
+| `service` | both | `self` or `attended` |
+| `station_type` | all | one of `station_types` in the answer (MIMIT's types, e.g. `Autostradale`) |
+
+As the R preparation (`fuel_trends_data_prep.Rmd`): a price counts once per
+report (station, fuel, service and `price_reported_at`), in the month it was
+reported, and only with no [quality flag](#ratings-and-quality-flags); stations
+whose town or province changed are left out. As `app.R`, a station's price in a
+month is the mean of its reports; a province's `mean` is the mean over its
+stations, each counting once, with the quartiles `q25`, `median`, `q75` (R's
+default), `min`, `max` and the number of `stations`.
+
+The monthly table takes about two minutes to read (8.6 million prices), once per
+API process: the first request after a start answers **503** with
+`Retry-After: 15` until it is ready, and the page waits for it. When a new day
+is loaded the table is read again in the background, and meanwhile the previous
+one is used.
+
+```
+GET /api/insights?level=class&fuel=diesel&service=self
+```
+
+```json
+{"level": "class", "fuel": "diesel", "unit": "EUR/l", "service": "self", "station_type": null,
+ "station_types": ["Altro", "Autostradale", "Autostradale; Stradale", "Strada Statale", "..."],
+ "provinces": {"GO": ["..."], "PN": ["..."], "TS": ["..."],
+               "UD": ["...", {"month": "2026-12", "mean": 2.203, "q25": 2.169, "median": 2.189, "q75": 2.23,
+                              "min": 2.099, "max": 2.679, "stations": 213}]},
+ "events": [{"date": "2014-11-27", "event": "OPEC decision not to reduce production"}, "..."]}
+```
+
 ## Ratings and quality flags
 
 **Station rating.** Each finished quarter, every station is checked
