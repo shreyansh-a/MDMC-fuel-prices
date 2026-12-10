@@ -24,11 +24,12 @@ On the server it is served by the `api` service at **http://127.0.0.1:8000/**
 | **Include suspect prices** | shows prices outside 0.40–5.00 € and placeholders (8.888...), normally hidden |
 
 **On the map** each station is a dot coloured by its lowest price for the
-fuel and service chosen: blue is cheap, red expensive. The scale runs from the
+fuel and service chosen: blue is cheap, grey around the typical price, red
+expensive. No colour of the scale is pale, so every dot stands out on the map. The scale runs from the
 5th to the 95th percentile of the stations shown, so a few extreme prices do
 not flatten it; the legend gives its ends. A **dashed outline** marks a station
 rated untrustworthy in the quarter before ([ratings](api.md#ratings-and-quality-flags)).
-Grey dots have only suspect prices. A **📍?** after a name marks a station whose
+Hollow dots (a grey outline only) have only suspect prices. A **📍?** after a name marks a station whose
 location on the map is likely wrong, with the reason in the list and when the
 mouse is over its dot ([station locations](#station-locations)).
 

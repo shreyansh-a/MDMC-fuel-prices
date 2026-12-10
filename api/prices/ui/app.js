@@ -24,8 +24,11 @@
   const ROUTE_COLOUR = "#7b2cbf";    // apart from the price colours, blue to red
   const PREFER_TEXT = {"0.8": "cheapest, even a bit farther", "0.5": "price and distance balanced",
                        "0.2": "closest, even a bit dearer"};
-  // colour scale, cheap to expensive; the same stops as .legend .bar in app.css
-  const RAMP = [[44, 123, 182], [171, 217, 233], [255, 255, 191], [253, 174, 97], [215, 25, 28]];
+  // colour scale, cheap to expensive; the same stops as .legend .bar in app.css. Blue - grey - red,
+  // no pale step: every stop keeps at least 2.3:1 contrast on the map's land, woods and sea
+  // (#0e4a96, #3b82d6, #7d7d7d, #e0583a, #a50f15)
+  const RAMP = [[14, 74, 150], [59, 130, 214], [125, 125, 125], [224, 88, 58], [165, 15, 21]];
+  const NO_PRICE = "#555";           // outline of a hollow dot: a station with only suspect prices
   const SERIES_COLOURS = ["#1f5fa8", "#d7191c", "#2b8a3e", "#7b3fa0", "#e8590c", "#5c4033"];
   const RATING_TEXT = {
     "fine": "rated reliable",
@@ -668,13 +671,14 @@
       const p = row.feature.properties;
       const [lon, lat] = row.feature.geometry.coordinates;
       const untrustworthy = p.rating && p.rating.untrustworthy;
+      const hollow = row.price == null || !scale;  // only suspect prices: no colour to give
       row.marker = L.circleMarker([lat, lon], {
         radius: 7,
-        weight: untrustworthy ? 2 : 1,
-        color: untrustworthy ? "#222" : "#fff",
+        weight: untrustworthy || hollow ? 2 : 1,
+        color: untrustworthy ? "#222" : hollow ? NO_PRICE : "#fff",
         dashArray: untrustworthy ? "2 3" : null,
-        fillColor: row.price == null || !scale ? "#999" : scale.colour(row.price),
-        fillOpacity: untrustworthy ? 0.55 : 0.9,
+        fillColor: hollow ? "#fff" : scale.colour(row.price),
+        fillOpacity: hollow ? 0 : untrustworthy ? 0.55 : 0.9,
         bubblingMouseEvents: false,
       });
       row.marker.bindTooltip(el("span", {}, `${formatPrice(row.price)} · ${stationTitle(p)}`,
@@ -713,6 +717,8 @@
            el("span", {}, `≥ ${formatPrice(scale.hi)} ${unit}`)),
         el("div", {class: "key"}, "Colour: the station's lowest price. ", el("span", {class: "dashed-dot"}),
            ` rated untrustworthy${data.rating_quarter ? ` in ${data.rating_quarter}` : ""}.`),
+        rows.some((r) => r.price == null)
+          ? el("div", {class: "key"}, el("span", {class: "swatch hollow"}), " only suspect prices.") : null,
         data.features.some((f) => placeMark(f.properties.rating))
           ? el("div", {class: "key"}, `${PLACE_MARK.trim()} location on the map likely wrong.`) : null));
     }
@@ -729,8 +735,9 @@
       const p = row.feature.properties;
       const where = [p.address, p.municipality && `${p.municipality} (${p.province})`]
         .filter(Boolean).join(", ");
-      const swatch = el("span", {class: "swatch"});
-      swatch.style.background = row.marker.options.fillColor;
+      const hollow = row.marker.options.fillOpacity === 0;
+      const swatch = el("span", {class: hollow ? "swatch hollow" : "swatch"});
+      if (!hollow) swatch.style.background = row.marker.options.fillColor;
       return el("li", {"data-id": p.station_id, class: p.station_id === state.station ? "selected" : null},
         el("button", {type: "button", onclick: () => showStation(p.station_id, true)},
           el("span", {class: "price"}, swatch, formatPrice(row.price)),
