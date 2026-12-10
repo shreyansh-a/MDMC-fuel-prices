@@ -16,9 +16,9 @@ Checks, for each station of the latest registry in data/:
    or of every quarter since 2015 with --history all (data/history/, from
    src/ingest_history.py): the station's coordinates moved between records; or
    a former station ID at the same address (a station re-registered under a new
-   ID) had coordinates far from today's. Both errors found by hand (59251,
-   53346) were re-registrations with typing errors, from before 2026, so only
-   --history all finds them;
+   ID) had coordinates far from today's. Stations 59251 (Trieste) and 53346
+   (Romans d'Isonzo) are re-registrations with typing errors, from before 2026,
+   so only --history all finds their former IDs;
 3. map (OpenStreetMap, through Nominatim; cached in data/location_audit/):
    the mapped fuel station with the same MIMIT ID (`ref:mise`, current or
    former) and its distance; else the nearest mapped fuel station and whether
@@ -31,8 +31,8 @@ Verdicts:
 - likely wrong: strong evidence the point is wrong (another town, the same ID
   mapped far away, a former record far away, outside the region, ...).
 
-Hand-checked corrections in docs/station_corrections.csv (src/station_corrections.py)
-are applied first; their stations are marked `corrected` or `verified`.
+Nothing is corrected by hand: every station gets the verdict of the checks on
+its registered point, with the reasons. A likely wrong point stays likely wrong.
 
 Output: data/location_audit/station_locations-YYYYMMDD.csv (YYYYMMDD = registry
 date), one row per station, with Google Maps links to check by eye.
@@ -65,7 +65,6 @@ import pandas as pd
 
 import location_check as lc
 from ingest import DATA_DIR, FVG_PROVINCES, parse_quarter as _parse_quarter
-from station_corrections import apply_corrections, load_corrections
 
 OUT_DIR = DATA_DIR / "location_audit"
 HISTORY_DIR = DATA_DIR / "history"
@@ -440,33 +439,6 @@ def verdicts(st: pd.DataFrame) -> pd.DataFrame:
 
 # ----------------------------------------------------------------------------- the audit
 
-def _distance_text(m: float) -> str:
-    return f"{m / 1000:.1f} km" if m >= 1000 else f"{m:.0f} m"
-
-
-def hand_check_reasons(st: pd.DataFrame, fixes: pd.DataFrame) -> pd.Series:
-    """The reason of a hand-checked station: about the registered point (the one the
-    registry, the database and the map have), not the corrected one the checks ran on.
-
-    `st` has hand_check ("corrected" or "verified"), the corrected latitude/longitude
-    and the registry's latitude_registry/longitude_registry; `fixes` is load_corrections(),
-    whose "verified" rows give the note of a verified station.
-    """
-    notes = fixes[fixes["field"] == "verified"].drop_duplicates("station_id", keep="last")
-    notes = dict(zip(notes["station_id"].astype(str), notes["corrected_value"].fillna("").astype(str)))
-    out = []
-    for r in st.itertuples():
-        if r.hand_check == "verified":
-            note = notes.get(str(r.station_id), "")
-            out.append(f"checked by hand ({note})" if note else "checked by hand")
-        elif pd.notna(r.latitude_registry) and (r.latitude, r.longitude) != (r.latitude_registry, r.longitude_registry):
-            m = lc._m(float(r.latitude_registry), float(r.longitude_registry), float(r.latitude), float(r.longitude))
-            out.append(f"registered point is {_distance_text(m)} from the station (checked by hand)")
-        else:
-            out.append("registered address wrong (checked by hand)")
-    return pd.Series(out, index=st.index, dtype=object)
-
-
 def audit(provinces=FVG_PROVINCES, offline: bool = False, refresh_map: bool = False,
           history: str = "quarter", quarter: tuple[int, int] | None = None,
           for_quarter: tuple[int, int] | None = None,
@@ -496,19 +468,6 @@ def audit(provinces=FVG_PROVINCES, offline: bool = False, refresh_map: bool = Fa
     else:
         hist = quarter_registries(*(quarter or last_finished_quarter(day)), provinces, data_dir)
 
-    # Hand-checked corrections first (raw values kept in *_registry columns)
-    st["latitude_registry"], st["longitude_registry"], st["address_registry"] = (
-        st["latitude"], st["longitude"], st["address"])
-    st = apply_corrections(st, verbose=False)
-    fixes = load_corrections()
-    fixes = fixes[fixes["station_id"].isin(st["station_id"])]
-    changed = (st["latitude"] != st["latitude_registry"]) | (st["longitude"] != st["longitude_registry"]) | (
-        st["address"] != st["address_registry"])
-    verified = set(fixes.loc[fixes["field"] == "verified", "station_id"])
-    st["hand_check"] = np.where(changed, "corrected", np.where(st["station_id"].isin(verified), "verified", ""))
-    for c in ("latitude", "longitude"):  # corrected coordinates have more decimals than the raw text
-        st[f"{c}_raw"] = np.where(changed, st[c].map("{:.6f}".format), st[f"{c}_raw"])
-
     st["basic"] = basic_checks(st)
     st = st.join(history_checks(st, hist))
     if offline:
@@ -526,10 +485,6 @@ def audit(provinces=FVG_PROVINCES, offline: bool = False, refresh_map: bool = Fa
         st.loc[ask, "town_at_point"] = towns_at(st[ask])
         st["town_ok"] = [_town_ok(a, b) for a, b in zip(st["municipality"], st["town_at_point"])]
     st = st.join(verdicts(st))
-    st.loc[st["hand_check"] != "", "verdict"] = st["hand_check"].map(
-        {"corrected": "corrected by hand", "verified": "verified by hand"})
-    hand = st["hand_check"] != ""
-    st.loc[hand, "reasons"] = hand_check_reasons(st[hand], fixes)
 
     st["maps_point"] = [lc.maps_point_url(a, b) if pd.notna(a) else "" for a, b in zip(st["latitude"], st["longitude"])]
     st["maps_address"] = [lc.maps_search_url(b, a, m.title()) for b, a, m in zip(st["brand"], st["address"], st["municipality"])]
@@ -541,7 +496,7 @@ def audit(provinces=FVG_PROVINCES, offline: bool = False, refresh_map: bool = Fa
     cols = ["station_id", "verdict", "reasons", "brand", "station_name", "operator", "station_type", "address",
             "municipality", "province", "latitude", "longitude", "suggested_lat", "suggested_lon", "suggested_from",
             "map_match", "map_m", "map_name", "map_url", "town_at_point", "former_ids", "former_m", "moved_m",
-            "hand_check", "address_registry", "latitude_registry", "longitude_registry", "maps_address", "maps_point"]
+            "maps_address", "maps_point"]
     st[cols].to_csv(path, index=False)
     print(f"Saved {path}")
     if for_quarter:  # the file src/station_flags.py reads (same name pattern as its flags)
