@@ -1,0 +1,326 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+
+README
+- Some stations change municipality over the years. They are 11 and will be excluded from these visualizations.
+- The recorded latitude and longitude of each station may vary slightly. When data are aggregated at the station level, coordinates are averaged first within quarter and then across quarters
+
+### Setup
+```{r}
+if(!require("pacman")) install.packages("pacman")
+
+pacman::p_load(dplyr, data.table, ggplot2)
+
+mutate <- dplyr::mutate
+select <- dplyr::select
+summarize <- dplyr::summarize
+filter <- dplyr::filter
+
+```
+
+## New aggregation
+```{r}
+# Single-file trial
+x <- fread("fuel_prices_2015_2026/fuel_prices_2023_Q2.tsv", sep = "\t", quote = "")
+
+names(x)
+str(x)
+head(x)
+attr(x$price_reported_at, "tzone")
+attributes(x$price_reported_at)
+# Record identification key: station_id, fuel_standard_name, self_service, price_reported_at
+# There are duplicates: records with the same key but different fuel_name. They will be aggregated into one, later
+x[, .N, by = .(
+  station_id,
+  fuel_standard_name,
+  self_service,
+  price_reported_at
+)][N > 1]
+
+x %>%
+  filter(
+    station_id == 3898,
+    fuel_class == "diesel",
+    fuel_standard_name == "B7",
+    self_service == 0
+  )
+```
+
+### List files
+```{r}
+# Folder containing the original TSV files
+folder <- "fuel_prices_2015_2026/"
+
+# Identify all quarterly files
+files <- list.files(
+  path = folder,
+  pattern = "^fuel_prices_.*\\.tsv$",
+  full.names = TRUE
+)
+
+length(files)
+head(files)
+
+readLines(files[1], n = 5)
+```
+### Function: get_quarter
+```{r}
+get_quarter <- function(year, quarter, files) {
+
+  start_date <- as.POSIXct(sprintf("%d-%02d-01", year, (quarter - 1) * 3 + 1),
+                           tz = "Europe/Rome")
+  
+  end_date <- seq(start_date, by = "3 months", length.out = 2)[2]
+
+  pb <- txtProgressBar(min = 0, max = length(files), style = 3)
+  
+  results <- vector("list", length(files))
+
+  for (i in seq_along(files)) {
+
+    x <- fread(files[i], sep = "\t", quote = "",
+               colClasses = list(character = c("price_reported_at", "extraction_date")))
+    
+    x[, source_file := basename(files[i])]
+    
+    x[, price_reported_at := as.POSIXct(price_reported_at,
+                                        format = "%Y-%m-%dT%H:%M:%S",
+                                        tz = "Europe/Rome")]
+    x[, extraction_date := as.IDate(extraction_date)]
+
+    results[[i]] <- x[price_reported_at >= start_date & price_reported_at < end_date]
+
+    setTxtProgressBar(pb, i)
+  }
+
+  close(pb)
+
+  quarter_data <- rbindlist(results, use.names = TRUE)
+
+  return(quarter_data)
+}
+```
+
+### Quarter extraction and saving as rds
+```{r}
+dir.create("quarterly_clean", showWarnings = FALSE)
+
+quarters <- setNames(vector("list", 56),
+  as.vector(outer(2013:2026, 1:4, paste, sep = "_Q")))
+
+for (i in seq_along(files)) {
+  message("Reading ", basename(files[i]))
+
+  x <- fread(files[i], sep = "\t", quote = "",
+             colClasses = list(character = c("price_reported_at", "extraction_date")))
+
+  x[, price_reported_at := as.POSIXct(price_reported_at,
+       format = "%Y-%m-%dT%H:%M:%S", tz = "Europe/Rome")]
+  
+  x[, extraction_date := as.IDate(extraction_date)]
+  
+  x[, source_file := basename(files[i])]
+
+  x[, period := paste0(format(price_reported_at, "%Y"),
+                       "_Q", ceiling(as.integer(format(price_reported_at, "%m")) / 3))]
+
+  for (p in intersect(unique(x$period), names(quarters))) {
+    quarters[[p]] <- rbindlist(list(quarters[[p]], x[period == p, !"period"]),
+                               use.names = TRUE)
+  }
+
+  rm(x)
+}
+
+for (p in names(quarters)) {
+  x <- quarters[[p]]
+  if (is.null(x) || nrow(x) == 0) next
+  setorder(x, extraction_date)
+  x <- unique(x, by = c("station_id", "fuel_name", "self_service", "price_reported_at"),
+              fromLast = TRUE)
+  saveRDS(x, paste0(p, ".rds"))
+  message("Saved ", p, " (", nrow(x), " rows)")
+}
+```
+
+### Station metadata check
+In the final dataset we want one row per fuel_std_name per service_type per station per month.
+And to do that, we need to check that we have one station per month (per service_type per fuel_std_name). Stations should have a single longitute, latitude, municipality, province and type, and this last condition is what the check is about.
+These last info can still change in the space of one or more quarters, so we design ways to handle it (e.g. averaging long and lat) . And they can also change across quarters, so I can keep those ways as well. All right.
+```{r}
+quarter_files <- list.files("quarterly_clean", pattern = "\\.rds$", full.names = TRUE)
+
+station_metadata <- vector("list", length(quarter_files))
+
+for (i in seq_along(quarter_files)) {
+  df <- readRDS(quarter_files[i])
+  df <- mutate(df, municipality = toupper(municipality))
+
+  station_metadata[[i]] <- df %>%
+    group_by(station_id, municipality, province) %>%
+    summarise(
+      longitude = mean(longitude, na.rm = TRUE),
+      latitude = mean(latitude, na.rm = TRUE),
+      station_type = {
+        x <- unique(unlist(strsplit(na.omit(station_type), "; ")))
+        x <- sort(x[x != "altro"])
+        if (length(x) == 0) "altro" else paste(x, collapse = "; ")
+      },
+      .groups = "drop"
+    ) %>%
+    mutate(source_file = basename(quarter_files[i]))
+
+  rm(df)
+  cat("Processed:", basename(quarter_files[i]), "\n")
+}
+
+# Combine all files and remove identical rows
+station_metadata <- bind_rows(station_metadata) %>%
+  group_by(station_id, municipality, province) %>%
+  summarise(
+    longitude = mean(longitude, na.rm = TRUE),
+    latitude  = mean(latitude, na.rm = TRUE),
+    
+    station_type = {
+        x <- unique(unlist(strsplit(na.omit(station_type), "; ")))
+        x <- sort(x[x != "altro"])
+        if (length(x) == 0) "altro" else paste(x, collapse = "; ")
+      },
+    
+    source_file = paste(sort(unique(source_file)),collapse = "; "),
+    
+    .groups = "drop"
+  )
+
+# Keep only stations with multiple distinct metadata records
+inconsistent_metadata <- station_metadata %>%
+  add_count(station_id, name = "n_metadata_records") %>%
+  filter(n_metadata_records > 1) %>%
+  arrange(station_id)
+
+```
+
+### Compute statistics by file
+```{r}
+# Create an empty list for the aggregated results
+results <- vector("list", length(quarter_files))
+
+# Process each quarter separately
+for (i in seq_along(quarter_files)) {
+  
+  df <- readRDS(quarter_files[i])
+  df$municipality <- toupper(df$municipality)
+  
+  # Exclude flagged prices
+  df <- df[is.na(trimws(df$qc_flags)) | trimws(df$qc_flags) == "", ]
+  
+  # Exclude stations with inconsistent metadata
+  df <- df[!df$station_id %in% inconsistent_metadata$station_id, ]
+  
+  # Extract year-month
+  df$month <- format(df$price_reported_at, "%Y-%m")
+  
+  # skip empty datasets
+  if (nrow(df) == 0) {
+    message("No valid rows: ", basename(quarter_files[i]))
+    next
+  }
+  
+  # Calculate monthly station-level statistics
+  aggregated <- df %>%
+    group_by(station_id, month, fuel_standard_name, self_service) %>%
+    summarise(
+      latitude = mean(latitude, na.rm = TRUE),
+      longitude = mean(longitude, na.rm = TRUE),
+      station_type = {
+        x <- unique(na.omit(station_type))
+        x <- x[x != "altro"]
+        if (length(x) == 0) "altro" else paste(sort(x), collapse = "; ")
+      },
+      municipality = unique(na.omit(municipality)),
+      province = unique(na.omit(province)),
+      fuel_class = unique(na.omit(fuel_class)),
+      mean_price = mean(price, na.rm = TRUE),
+      median_price = median(price, na.rm = TRUE),
+      min_price = if (all(is.na(price))) NA_real_ else min(price, na.rm = TRUE),
+      max_price = if (all(is.na(price))) NA_real_ else max(price, na.rm = TRUE),
+      sd_price = sd(price, na.rm = TRUE),
+      n = sum(!is.na(price)),
+      .groups = "drop"
+    )
+  
+  aggregated$source_file <- basename(quarter_files[i])
+  results[[i]] <- aggregated
+  
+  rm(df, aggregated)
+  cat("Processed:", basename(quarter_files[i]), "\n")
+}
+```
+
+```{r}
+df <- readRDS("quarterly_clean/2013_Q2.rds")
+
+df %>%
+  group_by(station_id, month, fuel_standard_name, self_service) %>%
+  filter(n_distinct(municipality, na.rm = TRUE) > 1 |
+         n_distinct(province, na.rm = TRUE) > 1 |
+         n_distinct(fuel_class, na.rm = TRUE) > 1) %>%
+  View()
+```
+
+### Combine all
+```{r}
+# Combine all aggregated tables
+aggregated <- do.call(rbind, results)
+head(aggregated)
+names(aggregated)
+
+# Export smaller dataset
+write.table(
+  aggregated,
+  file = file.path("aggregated_by_station.tsv"),
+  sep = "\t",
+  row.names = FALSE,
+  quote = FALSE
+)
+```
+
+### Validate the aggregated data
+```{r}
+# Check that the combination of station_id, month, fuel_standard_name, self_service, station_type is actually unique
+aggregated %>%
+  distinct(station_id, month, fuel_standard_name, self_service, station_type) %>%
+  nrow()
+
+# Price checks
+summary(aggregated$mean_price)
+aggregated %>% filter(is.na(mean_price) | mean_price <= 0) %>% nrow()
+
+# Coordinate checks (roughly within FVG)(missing coordinates are allowed)
+aggregated %>%
+  summarise(
+    missing_coords = sum(is.na(latitude) | is.na(longitude)),
+    invalid_coords = sum(!is.na(latitude) & !is.na(longitude) &
+      (latitude < 45.5 | latitude > 47.5 | longitude < 12.0 | longitude > 14.2))
+  )
+
+invalid_coords <- aggregated %>%
+  filter(!is.na(latitude), !is.na(longitude),
+         latitude < 45.5 | latitude > 47.5 |
+         longitude < 12.0 | longitude > 14.2)
+
+View(invalid_coords)
+
+# Monthly reporting coverage
+aggregated %>%
+  group_by(month) %>%
+  summarise(
+    n_stations = n_distinct(station_id),
+    n_observations = sum(n),
+    .groups = "drop"
+  ) %>%
+  arrange(month)
+```
+

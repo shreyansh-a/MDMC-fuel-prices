@@ -1,0 +1,101 @@
+# Project Handoff – Interactive Fuel Price Explorer
+## Friuli Venezia Giulia, Italy
+
+*Prepared: 9 December 2026*
+
+### 1. Project objective
+
+Develop an interactive R visualization tool to explore historical fuel prices in the four provinces of Friuli Venezia Giulia:
+
+- Gorizia (GO)
+- Pordenone (PN)
+- Trieste (TS)
+- Udine (UD)
+
+The intended visualizations are:
+
+1. An interactive time series showing monthly fuel price trends, with provincial comparisons.
+2. An interactive map of fuel stations, with markers coloured according to fuel price and filters for fuel and month.
+
+The work should proceed incrementally, discussing design and analytical choices before implementing them. Keep code compact and modify existing code rather than introducing unnecessary complexity.
+
+### 2. Original data source
+
+The original source consists of 48 TSV archive files from MIMIT (Italian Ministry of Enterprises and Made in Italy).
+
+The archives contain approximately 8.6 million daily price observations, with overlapping reporting periods.
+
+An R data preparation workflow was developed to:
+- Read each archive only once.
+- Assign observations to quarters using `price_reported_at`, regardless of the archive filename.
+- Retain the original filename in `source_file`.
+- Deduplicate observations using `station_id`, `fuel_name`, `self_service` and `price_reported_at`.
+- Retain the record with the latest `extraction_date`.
+- Save non-empty quarterly datasets as `.rds` files.
+
+Timestamps are interpreted as local Italian time (`Europe/Rome`).
+
+The quarterly processing covers 2013–2026 because observations from 2013 were found in archives labelled with later years.
+
+### 3. Data preparation and analytical decisions
+
+The intended monthly analytical dataset has one row per:
+
+`station_id × month × fuel_standard_name × self_service × station_type`
+
+Different `fuel_name` values sharing the same `fuel_standard_name` are combined during aggregation.
+
+The monthly statistics calculated are:
+- Mean price
+- Median price
+- Minimum and maximum price
+- Standard deviation
+- Number of price observations
+
+Flagged observations (`qc_flags`) are excluded. Both missing and whitespace-only flags are treated as unflagged.
+
+Station metadata include:
+- `station_id`
+- `latitude`
+- `longitude`
+- `municipality`
+- `province`
+- `station_type`
+
+Metadata consistency must be checked both within and across quarters. Coordinates may be averaged when appropriate. Missing coordinates are acceptable. Marginally outlying coordinates are not automatically excluded.
+
+The primary provincial indicator is the equal-weighted mean across stations, so each station contributes equally. Observation-weighted means may be used for sensitivity checks.
+
+### 4. Work already completed
+
+The R workflow has:
+- Read and distributed the original TSV observations into quarterly datasets.
+- Deduplicated and saved non-empty quarterly `.rds` files.
+- Checked station metadata consistency.
+- Calculated station-level monthly price statistics.
+- Combined the quarterly aggregation results.
+- Checked uniqueness of the intended analytical key.
+- Checked price values, coordinate coverage and monthly reporting coverage.
+
+The uniqueness check confirmed that the combination of `station_id`, `month`, `fuel_standard_name`, `self_service` and `station_type` identifies unique records.
+
+The data preparation is therefore sufficiently advanced to begin visualization.
+
+### 5. Interactive visualization design
+
+The first visualization to develop is the monthly time series.
+
+Initial design:
+- X-axis: month.
+- Y-axis: mean fuel price.
+- Four provincial lines, allowing direct comparison.
+- Fuel selector, initially based on `fuel_class`.
+- Optional filters for `self_service` and `station_type`.
+
+The initial proposal is to use `ggplot2` with `plotly` for interactivity, but the implementation choice is not yet final.
+
+The second visualization will be an interactive map:
+- One marker per station.
+- Marker colour represents the selected fuel price.
+- Filters for fuel type and month.
+- Station information available when inspecting a marker.

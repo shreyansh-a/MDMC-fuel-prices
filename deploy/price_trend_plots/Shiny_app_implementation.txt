@@ -1,0 +1,209 @@
+# Project Handoff — Fuel Prices in Friuli Venezia Giulia
+
+## 1. Project overview
+
+An interactive R Shiny application for exploring historical fuel prices in Friuli Venezia Giulia, Italy.
+
+The application compares monthly fuel prices across four provinces:
+- GO — Gorizia
+- PN — Pordenone
+- TS — Trieste
+- UD — Udine
+
+The application uses Shiny, dplyr, ggplot2, Plotly and other supporting R packages.
+
+The app is contained in a single `app.R` file and is intended for deployment on shinyapps.io.
+
+## 2. Data and storage
+
+The application uses the cleaned file `aggregated_by_station.tsv`, stored in the same folder as `app.R`.
+
+The file contains approximately 200,915 rows and 17 columns.
+
+Relevant columns:
+
+| Column | Description |
+|---|---|
+| `station_id` | Fuel station identifier |
+| `month` | Month in `YYYY-MM` format |
+| `fuel_standard_name` | Specific fuel standard |
+| `self_service` | 0 = Full-service; 1 = Self-service |
+| `latitude`, `longitude` | Station coordinates |
+| `station_type` | Station classification |
+| `municipality`, `province` | Geographic information |
+| `fuel_class` | Broad fuel category |
+| `mean_price`, `median_price` | Price statistics |
+| `min_price`, `max_price` | Minimum and maximum prices |
+| `sd_price` | Standard deviation |
+| `n` | Number of observations |
+| `source_file` | Original source file |
+
+The dataset covers February 2014 to December 2026.
+
+Fuel classes and their corresponding standards:
+
+| Fuel class | Fuel standards |
+|---|---|
+| Diesel | B7, XTL |
+| Petrol | E5 |
+| LPG | LPG |
+| Natural gas | CNG, LNG |
+
+The application reads the TSV directly. The data-cleaning script is separate and is not executed when the Shiny application starts.
+
+## 3. Data aggregation decisions
+
+The aggregation strategy is important and should be preserved.
+
+### Station-month level
+
+The `station_monthly` object is created by grouping the original data by:
+- `station_id`
+- `month`
+- `province`
+- `fuel_class`
+- `fuel_standard_name`
+- `self_service`
+- `station_type`
+
+For each group:
+- `mean_price` is calculated as a weighted mean using `n`.
+- `min_price` is the minimum observed price.
+- `max_price` is the maximum observed price.
+- `n` is summed.
+
+**Fuel standards are deliberately kept separate at this stage.** They are not combined when creating `station_monthly`.
+
+### Combining fuel standards
+
+When the user selects a broad fuel class, the corresponding standards are combined at station level.
+
+For example, selecting Diesel combines B7 and XTL prices using their respective observation counts (`n`) as weights.
+
+When the user selects an individual standard, this combination step is skipped.
+
+### Combining service and station types
+
+Filters for service type and station type are applied before the provincial aggregation.
+
+When the selection is `All`, the relevant records are combined at station-month level using `n`-weighted means. This ensures that a station contributes one price to the provincial average rather than receiving extra weight simply because it has multiple service or station-type records.
+
+### Province-month level
+
+The final provincial indicator is the **equal-weighted arithmetic mean of station-level monthly prices**.
+
+Each station therefore has equal weight in the provincial mean, regardless of its number of observations.
+
+The following statistics are also calculated from the distribution of station-level prices:
+- 25th percentile (`q25`)
+- Median
+- 75th percentile (`q75`)
+- Minimum and maximum
+- Number of stations (`n_stations`)
+
+The interquartile range (IQR), between `q25` and `q75`, is used for the chart's distribution ribbon.
+
+Missing months are left as gaps; no interpolation is performed.
+
+## 4. Application interface
+
+The current interface includes four selectors:
+
+1. **Fuel selection:** Fuel class or specific fuel standard.
+2. **Fuel:** Available fuel classes or individual standards.
+3. **Service type:** All, Self-service, Full-service.
+4. **Station type:** All or one of the available station classifications.
+
+The fuel choices update dynamically depending on whether the user selects a broad fuel class or a specific standard.
+
+A separate date-range slider allows the user to restrict the displayed historical period.
+
+The slider uses actual `Date` values, with the first day of each month as its date boundaries.
+
+## 5. Main chart
+
+The application displays one chart with four provincial lines and a common price axis.
+
+Confirmed chart choices:
+- One line per province.
+- Consistent provincial colours throughout the application.
+- Yearly labels on the x-axis.
+- Mean monthly station price on the y-axis, expressed in euros per litre.
+- IQR ribbon around each provincial mean.
+- Interactive Plotly tooltips showing province, month, mean price, IQR and number of stations.
+- A separate date-range slider controls the chart period.
+
+The Plotly built-in range slider has been removed because the application has its own date-range control.
+
+## 6. Historical event markers
+
+The chart includes dashed vertical lines marking the following events:
+
+| Date | Event |
+|---|---|
+| 27 November 2014 | OPEC decision not to reduce production |
+| 11 March 2020 | COVID-19 pandemic |
+| 24 February 2022 | Russian invasion of Ukraine |
+| 22 March 2022 | Italian excise reduction |
+| 1 April 2022 | FVG increased fuel subsidies |
+| 1 January 2023 | Restoration of Italian fuel excise duties |
+| 7 October 2023 | Israel–Hamas war |
+| 18 December 2023 | Red Sea shipping disruption |
+| 14 May 2025 | Italian petrol/diesel excise reform |
+| 28 February 2026 | Iran conflict |
+| 19 March 2026 | Italian emergency excise reduction |
+
+The events are stored separately from the main dataset.
+
+Only events falling within the currently selected date range are passed to the chart. This prevents event dates outside the selected period from expanding the x-axis and interfering with zooming.
+
+**Hovering over an event marker successfully displays its date and description.**
+
+## 7. Current implementation status
+
+| Component | Status |
+|---|---|
+| Cleaned TSV dataset | Implemented |
+| Station-month aggregation | Implemented |
+| Fuel class and standard selection | Implemented |
+| Service-type filtering | Implemented |
+| Station-type filtering | Implemented |
+| Provincial monthly aggregation | Implemented |
+| Four-province comparison chart | Implemented |
+| IQR ribbon | Implemented |
+| Interactive Plotly tooltips | Implemented |
+| Date-range slider | Implemented |
+| Date filtering of chart data | Implemented |
+| Historical event markers | Implemented |
+| Event filtering by selected date range | Implemented |
+| Hover descriptions on event markers | Implemented and tested |
+
+## 8. Important implementation constraints
+
+When modifying the application:
+- Preserve `fuel_standard_name` in `station_monthly`.
+- Do not combine fuel standards before the user selects a broad fuel class.
+- Preserve the `n`-weighted aggregation within stations.
+- Preserve the equal-weighted mean across stations at province level.
+- Calculate quantiles from station-level prices, not from already-aggregated provincial means.
+- Apply user filters before provincial aggregation.
+- Do not interpolate missing months.
+- Use `%>%` for data pipelines.
+- Keep the data-cleaning process separate from `app.R`.
+
+## 9. Libraries
+
+The application uses the following R libraries:
+- shiny
+- dplyr
+- readr
+- ggplot2
+- plotly
+- leaflet
+- lubridate
+
+Libraries are loaded individually in `app.R`; `pacman::p_load()` is not used.
+
+`leaflet` is available for a possible future map component.
+
+The application currently uses the TSV dataset. The superseded SQLite approach is not part of the current implementation.
