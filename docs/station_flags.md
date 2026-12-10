@@ -160,11 +160,23 @@ The daily pipeline (`src/daily_pipeline.py`) does not carry it into the daily
 table yet.
 
 The relational database stores it in `station_performance.location_flag` and
-`location_reasons`, read straight from the `station_locations-YYYYQN` file
-(`src/build_relational_db.py`, `src/daily_relational_db.py`; filled whenever the
-file appears, even after the quarter's run was stored). The map marks the
-stations whose point is likely wrong, with the reason, and leaves none out
-([`map.md`](map.md#station-locations)).
+`location_reasons`, read straight from the `station_locations-YYYYQN` file.
+
+**Updated quarterly, automatically**, like the station flags: when the daily
+load ([`daily_relational_db.py`](../src/daily_relational_db.py), run by the
+server worker) links a day to a quarter's run and `data/flags/` has no
+`station_locations` file for that quarter, it runs the location check itself:
+the quarter's stations, with the addresses and coordinates the database kept
+for them, against OpenStreetMap (about 10 minutes the first time, one request a
+second; answers cached in `data/location_audit/`). In practice this happens on
+the first load of each quarter, for the quarter just finished. The file is then
+copied into the database at every load, so writing it again (for example with
+`location_audit.py --for-quarter`) updates the map the next day. A failed check
+(OpenStreetMap unreachable) is logged and tried again at the next load; the
+prices are loaded either way. `--refresh-flags` redoes the check. FVG only.
+
+The map marks the stations whose point is likely wrong, with the reason, and
+leaves none out ([`map.md`](map.md#station-locations)).
 
 ## Limitations
 

@@ -91,3 +91,21 @@ def test_last_finished_quarter():
     assert la.last_finished_quarter(dt.date(2027, 2, 1)) == (2026, 4)
     assert la.last_finished_quarter(dt.date(2026, 4, 1)) == (2026, 1)
 
+
+
+def test_registry_tables() -> None:
+    """The database's station details become the stations (latest details) and the records."""
+    reg = pd.DataFrame({"station_id": [1, 1, 2], "operator": "Op", "brand": ["Esso", "Esso", None],
+                        "station_type": "Stradale", "station_name": "A", "address": ["Via 1", "Via 1", "Via 2"],
+                        "municipality": "UDINE", "province": "UD", "latitude": [45.6, 45.61234, None],
+                        "longitude": [13.2, 13.21234, None],
+                        "first_day": pd.to_datetime(["2026-07-01", "2026-08-01", "2026-07-01"]).date,
+                        "last_day": pd.to_datetime(["2026-07-31", "2026-09-30", "2026-09-30"]).date})
+    st, hist = la.registry_tables(reg)
+    assert st["station_id"].tolist() == [1, 2]
+    assert st["latitude"].iat[0] == 45.61234 and st["latitude_raw"].iat[0] == "45.61234"
+    assert st["latitude_raw"].iat[1] == "" and st["brand"].iat[1] == ""
+    assert hist["registry_day"].tolist() == ["2026-07-01", "2026-07-01", "2026-08-01"]
+    checked = la.check_stations(st, hist, offline=True)
+    assert checked.columns.tolist() == la.OUTPUT_COLUMNS
+    assert "no coordinates" in checked["reasons"].iat[1]

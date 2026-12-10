@@ -439,6 +439,97 @@ def verdicts(st: pd.DataFrame) -> pd.DataFrame:
 
 # ----------------------------------------------------------------------------- the audit
 
+OUTPUT_COLUMNS = ["station_id", "verdict", "reasons", "brand", "station_name", "operator", "station_type",
+                  "address", "municipality", "province", "latitude", "longitude", "suggested_lat", "suggested_lon",
+                  "suggested_from", "map_match", "map_m", "map_name", "map_url", "town_at_point", "former_ids",
+                  "former_m", "moved_m", "maps_address", "maps_point"]
+
+
+def check_stations(st: pd.DataFrame, hist: pd.DataFrame, offline: bool = False, refresh_map: bool = False,
+                   cache_dir: Path = OUT_DIR) -> pd.DataFrame:
+    """Every check on the stations `st` (one row each, the columns of read_registry), compared
+    with the registry records `hist` (those of quarter_registries); OUTPUT_COLUMNS, one row
+    per station. OpenStreetMap answers are cached in `cache_dir`."""
+    st = st.reset_index(drop=True)
+    st["basic"] = basic_checks(st)
+    st = st.join(history_checks(st, hist))
+    if offline:
+        osm = pd.DataFrame()
+        st["town_at_point"], st["town_ok"] = "", None
+    else:
+        osm = map_fuel_stations(cache=Path(cache_dir) / "osm_fuel_stations.json", refresh=refresh_map)
+        print(f"Map: {len(osm)} fuel stations on OpenStreetMap, {int((osm['ref_mise'] != '').sum())} with a MIMIT ID")
+    st = st.join(map_checks(st, osm))
+    if not offline:
+        # Town at the point: only where the map has not already placed the station by its ID
+        ask = ~(st["map_match"].isin(["same ID", "former ID"]) & (st["map_m"].fillna(1e9) <= NEAR_M)) & st["latitude"].notna()
+        print(f"Town at the point: {int(ask.sum())} stations to look up (about one a second, cached)")
+        st["town_at_point"] = ""
+        st.loc[ask, "town_at_point"] = towns_at(st[ask], cache=Path(cache_dir) / "towns_at_points.json")
+        st["town_ok"] = [_town_ok(a, b) for a, b in zip(st["municipality"], st["town_at_point"])]
+    st = st.join(verdicts(st))
+
+    st["maps_point"] = [lc.maps_point_url(a, b) if pd.notna(a) else "" for a, b in zip(st["latitude"], st["longitude"])]
+    st["maps_address"] = [lc.maps_search_url(b, a, m.title()) for b, a, m in zip(st["brand"], st["address"], st["municipality"])]
+    return st[OUTPUT_COLUMNS]
+
+
+def location_flags_path(label: str, provinces=FVG_PROVINCES, flags_dir: Path = DATA_DIR / "flags") -> Path:
+    """data/flags/station_locations-YYYYQN-<PROV_...>.csv: the location flags of a quarter, read by
+    src/station_flags.py and by the relational database (station_performance.location_flag)."""
+    return Path(flags_dir) / f"station_locations-{label}-{'_'.join(sorted(p.upper() for p in provinces))}.csv"
+
+
+def write_location_flags(result: pd.DataFrame, label: str, provinces=FVG_PROVINCES,
+                         flags_dir: Path = DATA_DIR / "flags") -> Path:
+    """Save a quarter's verdicts as location flags (idimpianto, location_flag, location_reasons, quarter)."""
+    path = location_flags_path(label, provinces, flags_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    (result[["station_id", "verdict", "reasons"]]
+     .rename(columns={"station_id": "idimpianto", "verdict": "location_flag", "reasons": "location_reasons"})
+     .assign(quarter=label).to_csv(path, index=False))
+    return path
+
+
+def registry_tables(registry: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """(stations, registry records) of a quarter from the station details the relational
+    database kept for it (RelationalDB.quarter_registry: one row per station and version, with
+    first_day and last_day): each station with its latest details, as quarter_stations, and every
+    distinct record, as quarter_registries.
+
+    The database keeps coordinates as numbers, not as typed: a point typed with trailing
+    zeros (45.610000) counts as having few decimals.
+    """
+    reg = registry.copy()
+    reg["station_id"] = reg["station_id"].astype(int)
+    for c in ("latitude", "longitude"):
+        reg[c] = pd.to_numeric(reg[c], errors="coerce")
+        reg[f"{c}_raw"] = [repr(float(v)) if pd.notna(v) else "" for v in reg[c]]
+    for c in ("operator", "brand", "station_type", "station_name", "address", "municipality", "province"):
+        reg[c] = reg[c].fillna("").astype(str)
+    st = (reg.sort_values(["last_day", "station_id"]).drop_duplicates("station_id", keep="last")
+          .sort_values("station_id").reset_index(drop=True))
+    keep = ["registry_day", "station_id", "address", "municipality", "latitude", "longitude"]
+    hist = (reg.assign(registry_day=pd.to_datetime(reg["first_day"]).dt.strftime("%Y-%m-%d"))[keep]
+            .sort_values("registry_day").drop_duplicates(keep[1:], keep="last").reset_index(drop=True))
+    return st[["station_id", "operator", "brand", "station_type", "station_name", "address", "municipality",
+               "province", "latitude_raw", "longitude_raw", "latitude", "longitude"]], hist
+
+
+def audit_registry(registry: pd.DataFrame, label: str, provinces=FVG_PROVINCES,
+                   flags_dir: Path = DATA_DIR / "flags", cache_dir: Path = OUT_DIR,
+                   offline: bool = False) -> Path:
+    """The location check of quarter `label` (e.g. "2026Q3") from the database's station details
+    (registry_tables), saved as its location flags file; return its path. Used by the
+    quarterly update of the relational database (src/daily_relational_db.py)."""
+    st, hist = registry_tables(registry)
+    print(f"Location check of {label}: {len(st)} stations, {len(hist)} registry records (database)")
+    result = check_stations(st, hist, offline=offline, cache_dir=cache_dir)
+    path = write_location_flags(result, label, provinces, flags_dir)
+    print(f"Saved {path}: " + ", ".join(f"{v} {n}" for v, n in result["verdict"].value_counts().items()))
+    return path
+
+
 def audit(provinces=FVG_PROVINCES, offline: bool = False, refresh_map: bool = False,
           history: str = "quarter", quarter: tuple[int, int] | None = None,
           for_quarter: tuple[int, int] | None = None,
@@ -468,48 +559,19 @@ def audit(provinces=FVG_PROVINCES, offline: bool = False, refresh_map: bool = Fa
     else:
         hist = quarter_registries(*(quarter or last_finished_quarter(day)), provinces, data_dir)
 
-    st["basic"] = basic_checks(st)
-    st = st.join(history_checks(st, hist))
-    if offline:
-        osm = pd.DataFrame()
-        st["town_at_point"], st["town_ok"] = "", None
-    else:
-        osm = map_fuel_stations(refresh=refresh_map)
-        print(f"Map: {len(osm)} fuel stations on OpenStreetMap, {int((osm['ref_mise'] != '').sum())} with a MIMIT ID")
-    st = st.join(map_checks(st, osm))
-    if not offline:
-        # Town at the point: only where the map has not already placed the station by its ID
-        ask = ~(st["map_match"].isin(["same ID", "former ID"]) & (st["map_m"].fillna(1e9) <= NEAR_M)) & st["latitude"].notna()
-        print(f"Town at the point: {int(ask.sum())} stations to look up (about one a second, cached)")
-        st["town_at_point"] = ""
-        st.loc[ask, "town_at_point"] = towns_at(st[ask])
-        st["town_ok"] = [_town_ok(a, b) for a, b in zip(st["municipality"], st["town_at_point"])]
-    st = st.join(verdicts(st))
-
-    st["maps_point"] = [lc.maps_point_url(a, b) if pd.notna(a) else "" for a, b in zip(st["latitude"], st["longitude"])]
-    st["maps_address"] = [lc.maps_search_url(b, a, m.title()) for b, a, m in zip(st["brand"], st["address"], st["municipality"])]
-
+    result = check_stations(st, hist, offline=offline, refresh_map=refresh_map, cache_dir=out_dir)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     name = f"{for_quarter[0]}Q{for_quarter[1]}" if for_quarter else f"{day:%Y%m%d}"
     path = out_dir / f"station_locations-{name}{'-history_all' if history == 'all' else ''}.csv"
-    cols = ["station_id", "verdict", "reasons", "brand", "station_name", "operator", "station_type", "address",
-            "municipality", "province", "latitude", "longitude", "suggested_lat", "suggested_lon", "suggested_from",
-            "map_match", "map_m", "map_name", "map_url", "town_at_point", "former_ids", "former_m", "moved_m",
-            "maps_address", "maps_point"]
-    st[cols].to_csv(path, index=False)
+    result.to_csv(path, index=False)
     print(f"Saved {path}")
     if for_quarter:  # the file src/station_flags.py reads (same name pattern as its flags)
-        flags_dir = Path(data_dir) / "flags"
-        flags_dir.mkdir(parents=True, exist_ok=True)
-        label = f"{for_quarter[0]}Q{for_quarter[1]}"
-        flags_path = flags_dir / f"station_locations-{label}-{'_'.join(sorted(p.upper() for p in provinces))}.csv"
-        (st[["station_id", "verdict", "reasons"]]
-         .rename(columns={"station_id": "idimpianto", "verdict": "location_flag", "reasons": "location_reasons"})
-         .assign(quarter=label).to_csv(flags_path, index=False))
+        flags_path = write_location_flags(result, f"{for_quarter[0]}Q{for_quarter[1]}", provinces,
+                                          Path(data_dir) / "flags")
         print(f"Saved {flags_path} (read by src/station_flags.py)")
-    print(st["verdict"].value_counts().to_string())
-    return st[cols]
+    print(result["verdict"].value_counts().to_string())
+    return result
 
 
 def main() -> None:

@@ -24,6 +24,10 @@
       published around 08:45;
    3. [the daily pipeline](daily_pipeline.md): the latest day into the
       database, unless it is already there and the live files are unchanged.
+      On the first load of a quarter it also rates the quarter just finished:
+      the station flags and the [location check](station_flags.md#location-flag)
+      (OpenStreetMap, about 10 minutes, once a quarter; saved in
+      `/app/data/flags/station_locations-YYYYQN-<provinces>.csv`).
 
    A failed step does not stop the next one: the day is loaded even if the
    catch-up failed. A failed update, or yesterday's files not out yet, is

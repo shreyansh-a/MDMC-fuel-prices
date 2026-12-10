@@ -75,17 +75,16 @@ coordinates are checked against OpenStreetMap and the registry
 
 | Location check | On the map |
 |---|---|
-| likely wrong, corrected by hand | **📍?** after the name and "Location likely wrong: <reason>" in the lists, the best stations and the dot's tooltip; a red note in the station's details |
+| likely wrong | **📍?** after the name and "Location likely wrong: <reason>" in the lists, the best stations and the dot's tooltip; a red note in the station's details |
 | check | a note in the station's details, with the reason |
-| confirmed, likely ok, verified by hand | a note in the station's details |
+| confirmed, likely ok | a note in the station's details |
 | not checked | nothing |
 
 No station is left out for its location: a station marked 📍? is ranked as the
 others among the best stations, but its distance and route may be wrong.
 
-The dot stays where the station is registered: for the stations corrected by
-hand, the right point is in `docs/station_corrections.csv` but is not applied to
-the database yet.
+The dot stays where the station is registered: nothing is corrected by hand,
+so a likely wrong point stays on the map with its 📍? and the reason.
 
 **Links.** The address bar keeps the search, so a view can be bookmarked or
 sent:

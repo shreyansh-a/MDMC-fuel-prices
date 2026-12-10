@@ -22,6 +22,15 @@ The day is linked to the station performance of the quarter before its own:
 
 With --refresh-flags, step 3 is skipped.
 
+The run's location check (station_performance.location_flag, location_reasons)
+is updated the same way, once a quarter: if data/flags/ has no
+station_locations file for the run's quarter, src/location_audit.py checks
+that quarter's stations, with their details from the database, against
+OpenStreetMap (about 10 minutes, one request a second) and saves the file; the
+run then takes its values. A failed check (e.g. OpenStreetMap unreachable)
+does not stop the load and is tried again at the next one. FVG only: the
+location check knows FVG's map. With --refresh-flags the check is redone.
+
 The schema (fuel_prices_relational[_<scope>], or --schema) is created empty if it
 does not exist. The connection is --db, else $FUEL_PRICES_DATABASE_URL, else
 postgresql:///fuel_prices.
@@ -49,6 +58,7 @@ from build_fuel_day import build_day, latest_day
 from build_fuel_db import DATA_DIR, Config, _quarter_of, load_fuel_map
 from build_relational_db import (
     DEFAULT_URL,
+    locations_path,
     SCHEMA_PREFIX,
     URL_ENV,
     RelationalDB,
@@ -67,6 +77,7 @@ from ingest import FVG_PROVINCES
 log = logging.getLogger("daily_relational_db")
 
 MIN_COVERAGE = 0.8  # share of a quarter's days the database must hold to rate it from its prices
+LOCATION_PROVINCES = frozenset(FVG_PROVINCES)  # the location check knows only FVG's map
 
 
 def open_db(url: str | None, schema: str, scope: str) -> RelationalDB:
@@ -94,6 +105,51 @@ def _days_held(rdb: RelationalDB, year: int, quarter: int) -> tuple[int, int, st
 def run_for_day(rdb: RelationalDB, day: dt.date, provinces: frozenset[str] | None,
                 data_dir: Path = DATA_DIR, flags_dir: Path = FLAGS_DIR,
                 refresh: bool = False) -> int | None:
+    """The performance_run to link to `day`'s prices, added to the database if needed,
+    with its location check (update_locations)."""
+    run = _performance_run(rdb, day, provinces, data_dir, flags_dir, refresh)
+    if run is not None:
+        update_locations(rdb, run, provinces, data_dir, flags_dir, refresh)
+    return run
+
+
+def update_locations(rdb: RelationalDB, run: int, provinces: frozenset[str] | None,
+                     data_dir: Path = DATA_DIR, flags_dir: Path = FLAGS_DIR, refresh: bool = False,
+                     check=None) -> int:
+    """Give run `run` the location check of its quarter: check the quarter's stations (from
+    the database) if data/flags/ has no station_locations file for it (or `refresh`), then
+    copy the file's verdicts into station_performance. Return the rows changed.
+
+    Never raises: a failed check is logged and tried again at the next load. `check` is
+    location_audit.audit_registry (replaceable in tests).
+    """
+    if provinces != LOCATION_PROVINCES:
+        return 0
+    quarter = rdb.run_quarter(run)
+    path = locations_path(quarter, provinces, flags_dir)
+    if refresh or not path.exists():
+        try:
+            registry = rdb.quarter_registry(quarter)
+            if registry.empty:
+                log.warning("location check of %s: no station details in the database", quarter)
+            else:
+                if check is None:
+                    from location_audit import audit_registry as check
+                log.info("location check of %s: %d stations, checked against OpenStreetMap",
+                         quarter, registry["station_id"].nunique())
+                check(registry, quarter, provinces, flags_dir, Path(data_dir) / "location_audit")
+        except Exception:  # noqa: BLE001 - the prices must still be loaded; retried at the next load
+            log.exception("location check of %s failed; tried again at the next load", quarter)
+    try:
+        return rdb.link_locations(run, provinces, flags_dir)
+    except Exception:  # noqa: BLE001 - e.g. a broken file: logged, the load goes on
+        log.exception("location check of %s: cannot copy %s into the database", quarter, path.name)
+        return 0
+
+
+def _performance_run(rdb: RelationalDB, day: dt.date, provinces: frozenset[str] | None,
+                     data_dir: Path = DATA_DIR, flags_dir: Path = FLAGS_DIR,
+                     refresh: bool = False) -> int | None:
     """The performance_run to link to `day`'s prices, added to the database if needed."""
     year, quarter = previous_quarter(*_quarter_of(day))
     label = station_flags.quarter_label(year, quarter)
@@ -165,8 +221,6 @@ def update_day(
     rdb = open_db(db, schema or schema_name(provinces), cfg.scope)
     try:
         run = run_for_day(rdb, day, provinces, data_dir, flags_dir, refresh_flags)
-        if run is not None:  # the location check may have been written after the run was stored
-            rdb.link_locations(run, provinces, flags_dir)
         rows = rdb.load_day(table, run)
         stations = table["station_id"].nunique()
         log.info("%s: %d rows, %d stations loaded (performance run %s)", day, rows, stations, run)

@@ -1163,16 +1163,18 @@ tables:
           - {value: likely ok,          it: Probabilmente corretta,   en: a station of the same brand is mapped within 150 m, in the registered town}
           - {value: check,              it: Da verificare,            en: not enough evidence either way (e.g. not on OpenStreetMap)}
           - {value: likely wrong,       it: Probabilmente errata,     en: strong evidence the point is wrong (another town, the station mapped far away, ...)}
-          - {value: corrected by hand,  it: Corretta a mano,          en: registered point wrong; the right one is in docs/station_corrections.csv (not applied to station_version)}
-          - {value: verified by hand,   it: Verificata a mano,        en: checked by hand and right (docs/station_corrections.csv)}
         description:
           it: >-
             Verifica delle coordinate registrate dell'impianto nel trimestre
             (src/location_audit.py, docs/station_flags.md). Vuoto = non verificata.
+            Nessuna correzione a mano: un punto probabilmente errato resta "likely wrong",
+            con i motivi in location_reasons.
             Indipendente da flag: un impianto può avere prezzi affidabili e coordinate errate.
           en: >-
             Check of the station's registered coordinates in the quarter
             (src/location_audit.py, docs/station_flags.md). Empty = not checked.
+            Nothing is corrected by hand: a likely wrong point stays "likely wrong", with the
+            reasons in location_reasons.
             Independent of flag: a station can have reliable prices and a wrong point.
 
       - name:      location_reasons

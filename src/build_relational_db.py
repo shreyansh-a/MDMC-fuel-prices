@@ -20,8 +20,10 @@ the schema contract:
   src/station_flags.py (band included, chained quarter to quarter). A day uses
   the run of the quarter before its own (the latest earlier one if missing).
   The location check of the quarter (location_flag, location_reasons) comes
-  from data/flags/station_locations-YYYYQN-<provinces>.csv, written by
-  `python src/location_audit.py --for-quarter YYYYQN`; empty without it.
+  from data/flags/station_locations-YYYYQN-<provinces>.csv: written by
+  `python src/location_audit.py --for-quarter YYYYQN`, or, for the run a day
+  is linked to, by the daily load itself (src/daily_relational_db.py, from the
+  quarter's station details in the database); empty without it.
 
 The view fuel_price_flat rebuilds the flat table (docs/fuel_prices_flagged_metadata.yaml).
 
@@ -92,7 +94,7 @@ RESERVED_SCHEMAS = re.compile(r"^(public|information_schema|pg_.*)$")
 PERFORMANCE_COLUMNS = ["flag", "untrustworthy", "held_by_band", "days", "not_updated_share",
                        "implausible_share", "median_age_days"]
 # verdicts of src/location_audit.py (station_performance.location_flag); empty = not checked
-LOCATION_FLAGS = ("confirmed", "likely ok", "check", "likely wrong", "corrected by hand", "verified by hand")
+LOCATION_FLAGS = ("confirmed", "likely ok", "check", "likely wrong")
 
 DDL = """
 CREATE TABLE fuel_standard (
@@ -184,8 +186,7 @@ CREATE TABLE station_performance (
     not_updated_share   NUMERIC(4,3) NOT NULL,
     implausible_share   NUMERIC(4,3) NOT NULL,
     median_age_days     DOUBLE PRECISION,
-    location_flag       TEXT CHECK (location_flag IN ('confirmed', 'likely ok', 'check', 'likely wrong',
-                                                      'corrected by hand', 'verified by hand')),
+    location_flag       TEXT CHECK (location_flag IN ('confirmed', 'likely ok', 'check', 'likely wrong')),
     location_reasons    TEXT,
     PRIMARY KEY (performance_run_id, station_id)
 );
@@ -650,23 +651,43 @@ class RelationalDB:
                                  (run,)).fetchone()[0]
 
     def link_locations(self, run: int, provinces: frozenset[str] | None, flags_dir: Path = FLAGS_DIR) -> int:
-        """Fill location_flag and location_reasons of a run's stations from the location check
-        of its quarter (read_locations), where still empty. Return the rows filled; 0 without
-        the file. Cheap enough to call on every load: a run gets its locations whenever the
-        file appears, even after the run was stored."""
+        """Make location_flag and location_reasons of a run's stations those of the location
+        check of its quarter (read_locations): rows that differ are updated, stations not in
+        the file emptied. Return the rows changed; 0 without the file (nothing is changed).
+        Cheap enough to call on every load: a run gets its locations whenever the file
+        appears or is written again, even after the run was stored."""
         locations = read_locations(self.run_quarter(run), provinces, flags_dir)
-        if locations is None or locations.empty:
+        if locations is None:
             return 0
         rows = [(r.location_flag, r.location_reasons or None, run, int(sid))
                 for sid, r in zip(locations.index, locations.itertuples(index=False), strict=True)]
         with self.conn.transaction(), self.conn.cursor() as cur:
             cur.executemany("UPDATE station_performance SET location_flag = %s, location_reasons = %s "
-                            "WHERE performance_run_id = %s AND station_id = %s AND location_flag IS NULL",
-                            rows)
-            filled = cur.rowcount
-        if filled:
-            log.info("run %s: location check of %d stations added", run, filled)
-        return filled
+                            "WHERE performance_run_id = %s AND station_id = %s "
+                            "AND (location_flag, location_reasons) IS DISTINCT FROM (%s, %s)",
+                            [(*r, r[0], r[1]) for r in rows])
+            changed = cur.rowcount
+            cur.execute("UPDATE station_performance SET location_flag = NULL, location_reasons = NULL "
+                        "WHERE performance_run_id = %s AND location_flag IS NOT NULL "
+                        "AND NOT station_id = ANY(%s)", (run, [r[3] for r in rows]))
+            changed += cur.rowcount
+        if changed:
+            log.info("run %s: location check of %d stations updated", run, changed)
+        return changed
+
+    def quarter_registry(self, quarter: str) -> pd.DataFrame:
+        """The station details in force on the days of `quarter` (e.g. "2026Q3"): one row per
+        station and version, with the first and last day it was used (first_day, last_day).
+        The registry records the location check compares (location_audit.registry_tables)."""
+        return read_sql(self.conn, f"""
+            SELECT sd.station_id, {', '.join(f'sv.{c}' for c in TRACKED)},
+                   min(sd.extraction_date) AS first_day, max(sd.extraction_date) AS last_day
+            FROM station_day sd
+            JOIN daily_detail dd ON dd.extraction_date = sd.extraction_date
+            JOIN station_version sv ON sv.station_version_id = sd.station_version_id
+            WHERE dd.quarter = %s
+            GROUP BY sd.station_id, sv.station_version_id
+            ORDER BY sd.station_id, first_day""", (quarter,))
 
     def run_table(self, run: int) -> tuple[str, pd.DataFrame]:
         """(quarter, flags) of a run, the flags as src/station_flags.py writes them

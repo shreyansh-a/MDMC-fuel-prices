@@ -293,8 +293,8 @@ scaled 0–1 among the stations found (the price within its fuel class), so 1 is
 the cheapest and nearest. A station is ranked once per fuel class, with its
 cheapest price for the `fuel` and `service` asked; suspect prices are left out.
 Stations whose registered point is likely wrong are kept: their `rating.location`
-(`likely wrong` or `corrected by hand`, see [Ratings](#ratings-and-quality-flags))
-says so, as their distance and route may be wrong too.
+(`likely wrong`, see [Ratings](#ratings-and-quality-flags)) says so, as their
+distance and route may be wrong too.
 The route starts at `lat`, `lon` and ends at the station: its first and last legs
 are the straight lines to the nearest roads.
 
@@ -400,8 +400,6 @@ station can publish reliable prices from a wrong point.
 | `likely ok` | a station of the same brand is mapped within 150 m, in the registered town |
 | `check` | not enough evidence either way |
 | `likely wrong` | strong evidence the point is wrong (another town, the station mapped far away...) |
-| `corrected by hand` | the point is wrong; the right one is in `docs/station_corrections.csv` (not applied to the database) |
-| `verified by hand` | checked by hand and right |
 | `null` | not checked |
 
 `location_reasons` says what led to it (e.g. "point is in Udine, not Pordenone").

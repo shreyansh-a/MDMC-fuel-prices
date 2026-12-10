@@ -40,15 +40,12 @@
   };
   // location check of the registered point (docs/station_flags.md#location-flag): the stations
   // whose point is likely wrong are shown and ranked as the others, marked with PLACE_MARK
-  const LOCATION_WRONG = new Set(["likely wrong", "corrected by hand"]);
+  const LOCATION_WRONG = new Set(["likely wrong"]);
   const LOCATION_TEXT = {
     "confirmed": "location confirmed on OpenStreetMap",
     "likely ok": "location likely right: a station of the same brand is mapped there",
     "check": "location not confirmed: check it on a map",
     "likely wrong": "the location on the map is likely wrong, so its distance and route may be too",
-    "corrected by hand": "the location on the map is wrong (the right one is in our corrections list), " +
-                         "so its distance and route may be too",
-    "verified by hand": "location checked by hand",
   };
   const PLACE_MARK = " 📍?";         // after the name of a station whose location is likely wrong
 
