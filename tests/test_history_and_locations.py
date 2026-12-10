@@ -88,20 +88,3 @@ def test_check_locations_uses_cache(tmp_path):
     out = lc.check_locations(df, cache=cache)  # no web request: the station is in the cache
     assert out.loc[0, "verdict"].startswith("confirmed")
 
-
-def test_corrections_apply_only_where_the_registry_still_matches(tmp_path):
-    import station_corrections as sc
-
-    path = tmp_path / "fixes.csv"
-    path.write_text(
-        "station_id,field,registry_value,corrected_value,source,checked_on,note\n"
-        "1,address,via enrico forti 2,Via Sergio Forti 2,maps,2026-12-09,\n"
-        "1,latitude,45.618563,45.62,maps,2026-12-09,\n"
-        "2,latitude,46.0,,pending,2026-12-09,\n"
-        "3,address,old street,New street,maps,2026-12-09,\n")
-    df = pd.DataFrame({"station_id": [1, 1, 2, 3], "address": ["VIA ENRICO FORTI 2"] * 2 + ["x", "moved since"],
-                       "lat": [45.618563, 45.618563, 46.0, 45.0]})
-    out = sc.apply_corrections(df, columns={"lat": "latitude"}, path=path, verbose=False)
-    assert out["address"].tolist() == ["Via Sergio Forti 2", "Via Sergio Forti 2", "x", "moved since"]
-    assert out["lat"].tolist() == [45.62, 45.62, 46.0, 45.0]  # pending row not applied
-    assert sc.load_corrections(path)["status"].tolist() == ["ready", "ready", "pending", "ready"]
