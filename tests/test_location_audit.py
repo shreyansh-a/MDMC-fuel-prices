@@ -91,3 +91,20 @@ def test_last_finished_quarter():
     assert la.last_finished_quarter(dt.date(2027, 2, 1)) == (2026, 4)
     assert la.last_finished_quarter(dt.date(2026, 4, 1)) == (2026, 1)
 
+
+def test_lower_case_provinces(tmp_path) -> None:
+    """Province codes in lower case find the registry files src/ingest.py saved in upper case,
+    and name the location flags file in upper case."""
+    for day in ("20260701", "20260801"):
+        (tmp_path / f"anagrafica_impianti_attivi-{day}-GO_TS.csv").write_text(
+            "idImpianto|Gestore|Bandiera|Tipo Impianto|Nome Impianto|Indirizzo|Comune|Provincia|Latitudine|Longitudine\n"
+            "1|Op|Esso|Stradale|A|Via 1|TRIESTE|ts|45.6501|13.7702\n", encoding="latin-1")
+    for provinces in (["ts", "go"], ["TS", "GO"]):
+        assert [f.name for f in la._registry_files(provinces, tmp_path)] == [
+            "anagrafica_impianti_attivi-20260701-GO_TS.csv", "anagrafica_impianti_attivi-20260801-GO_TS.csv"]
+        st, day = la.quarter_stations(2026, 3, provinces, tmp_path)
+        assert st["station_id"].tolist() == [1] and st["province"].tolist() == ["TS"]
+        assert day.isoformat() == "2026-08-01"
+    result = la.audit(["ts", "go"], offline=True, for_quarter=(2026, 3), data_dir=tmp_path, out_dir=tmp_path / "out")
+    assert result["station_id"].tolist() == [1]
+    assert (tmp_path / "flags" / "station_locations-2026Q3-GO_TS.csv").exists()

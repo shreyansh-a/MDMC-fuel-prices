@@ -153,6 +153,7 @@ def _iso_time(value: str) -> str:
 def fetch_prices(year: int, quarter: int, station_ids: set[str], provinces=FVG_PROVINCES,
                  out_dir: Path = HISTORY_DIR) -> Path:
     """Stream a quarter's price archive once and keep the region's petrol and diesel prices."""
+    provinces = {p.upper() for p in provinces}  # as fetch_stations: the same file names for "ts" and "TS"
     dest = out_dir / f"prices-{year}Q{quarter}{_suffix(provinces)}.tsv.gz"
     if dest.exists():
         return dest
@@ -223,6 +224,7 @@ def load_history(provinces=FVG_PROVINCES, out_dir: Path | str = HISTORY_DIR):
     """
     import pandas as pd
 
+    provinces = {p.upper() for p in provinces}  # the files are named with upper-case codes
     out_dir, sfx = Path(out_dir), _suffix(provinces)
     price_files = sorted(out_dir.glob(f"prices-*{sfx}.tsv.gz"))
     station_files = sorted(out_dir.glob(f"stations-*{sfx}.tsv"))

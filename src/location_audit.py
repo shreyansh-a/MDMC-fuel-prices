@@ -103,7 +103,7 @@ def read_registry(path: Path | str) -> pd.DataFrame:
 
 
 def _registry_files(provinces, data_dir: Path) -> list[Path]:
-    sfx = "-" + "_".join(sorted(provinces))
+    sfx = "-" + "_".join(sorted({p.upper() for p in provinces}))  # src/ingest.py names files in upper case
     return sorted(Path(data_dir).glob(f"anagrafica_impianti_attivi-????????{sfx}.csv"))
 
 
@@ -454,7 +454,10 @@ def audit(provinces=FVG_PROVINCES, offline: bool = False, refresh_map: bool = Fa
     (their latest details in the quarter, compared with that quarter's records), and also
     save data/flags/station_locations-YYYYQN-<PROV_...>.csv, the file src/station_flags.py
     reads for its `location_flag` column.
+
+    Province codes may be given in any case ("ts" = "TS").
     """
+    provinces = sorted({p.upper() for p in provinces})
     if for_quarter:
         st, day = quarter_stations(*for_quarter, provinces, data_dir)
         quarter = quarter or for_quarter
@@ -503,7 +506,7 @@ def audit(provinces=FVG_PROVINCES, offline: bool = False, refresh_map: bool = Fa
         flags_dir = Path(data_dir) / "flags"
         flags_dir.mkdir(parents=True, exist_ok=True)
         label = f"{for_quarter[0]}Q{for_quarter[1]}"
-        flags_path = flags_dir / f"station_locations-{label}-{'_'.join(sorted(p.upper() for p in provinces))}.csv"
+        flags_path = flags_dir / f"station_locations-{label}-{'_'.join(sorted({p.upper() for p in provinces}))}.csv"
         (st[["station_id", "verdict", "reasons"]]
          .rename(columns={"station_id": "idimpianto", "verdict": "location_flag", "reasons": "location_reasons"})
          .assign(quarter=label).to_csv(flags_path, index=False))
