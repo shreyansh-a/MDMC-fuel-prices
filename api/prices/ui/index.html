@@ -37,9 +37,9 @@
     <fieldset class="field">
       <legend>Service</legend>
       <div class="segmented">
-        <label><input type="radio" name="service" value="self" checked> Self</label>
+        <label><input type="radio" name="service" value="self"> Self</label>
         <label><input type="radio" name="service" value="attended"> Attended</label>
-        <label><input type="radio" name="service" value=""> Both</label>
+        <label><input type="radio" name="service" value="" checked> Both</label>
       </div>
     </fieldset>
 
@@ -63,8 +63,8 @@
         <select id="radius">
           <option value="1">1 km</option>
           <option value="2">2 km</option>
-          <option value="5" selected>5 km</option>
-          <option value="10">10 km</option>
+          <option value="5">5 km</option>
+          <option value="10" selected>10 km</option>
           <option value="25">25 km</option>
           <option value="50">50 km</option>
         </select>
@@ -73,9 +73,8 @@
       <div class="row" id="prefer-options" hidden>
         <label for="prefer">Best station</label>
         <select id="prefer">
-          <option value="0.8">cheapest, even a bit farther</option>
-          <option value="0.5" selected>balance price and distance</option>
-          <option value="0.2">closest, even a bit dearer</option>
+          <option value="cost" selected>cheapest overall, including the drive</option>
+          <option value="distance">closest</option>
         </select>
       </div>
       <p class="hint" id="area-hint"></p>

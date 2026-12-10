@@ -275,8 +275,8 @@ def optimal(request: HttpRequest) -> dict:
     (src/optimal_station.py), the best ones with their route as a GeoJSON LineString.
 
     Parameters: lat and lon (required), radius_km (default 5, at most 25), date
-    (default latest), fuel, service (self|attended), reliable, price_weight (0-1,
-    default 0.5: 1 ranks by price only, 0 by distance only), routes (how many of
+    (default latest), fuel, service (self|attended), reliable, rank (cost, the default: the
+    refill plus the fuel to drive there and back, see routing.trip_cost; or distance), routes (how many of
     the best stations get their route, default 5, at most 100). Suspect prices are
     left out. A station is ranked once per fuel class, with its cheapest price.
     """
@@ -285,14 +285,13 @@ def optimal(request: HttpRequest) -> dict:
         raise BadRequest("lat and lon are required")
     radius = _number(request, "radius_km")
     radius = DEFAULT_OPTIMAL_RADIUS_KM if radius is None else radius
-    weight = _number(request, "price_weight")
-    weight = 0.5 if weight is None else weight
+    rank = request.GET.get("rank") or "cost"
     if not (-90 <= lat <= 90 and -180 <= lon <= 180):
         raise BadRequest("lat or lon out of range")
     if not 0 < radius <= MAX_OPTIMAL_RADIUS_KM:
         raise BadRequest(f"radius_km: expected more than 0 and at most {MAX_OPTIMAL_RADIUS_KM}")
-    if not 0 <= weight <= 1:
-        raise BadRequest("price_weight: expected a number from 0 to 1")
+    if rank not in routing.RANKS:
+        raise BadRequest(f"rank: expected {' or '.join(routing.RANKS)}, got {rank!r}")
     routes = _number(request, "routes")
     routes = DEFAULT_ROUTES if routes is None else routes
     if not (routes == int(routes) and 0 <= routes <= MAX_ROUTES):
@@ -301,12 +300,12 @@ def optimal(request: HttpRequest) -> dict:
     standards, service, reliable = _standards(request), _service(request), _flag(request, "reliable")
     rows = [r for r in queries.day_prices(day, standards, service, queries.Circle(lat, lon, radius), reliable)
             if not r["suspect"]]
-    found = routing.optimal(rows, lat, lon, radius, weight, int(routes))
+    found = routing.optimal(rows, lat, lon, radius, rank, int(routes))
     return {
         "date": day.isoformat(),
         "origin": {"type": "Point", "coordinates": [lon, lat]},
         "radius_km": radius,
-        "price_weight": weight,
+        "rank": rank,
         "filters": {"fuel": standards, "service": request.GET.get("service") or None, "reliable": reliable},
         "count": len(found),
         "best": found[0]["station_id"] if found else None,

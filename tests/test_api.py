@@ -303,8 +303,8 @@ def test_optimal_stations_and_routes(db: dict, client: Client, road_grid: tuple[
     assert data["date"] == LAST and data["count"] == len(data["stations"]) > 0
     assert data["best"] == data["stations"][0]["station_id"]
     assert data["origin"]["coordinates"] == [lon, lat + 0.01]
-    scores = [s["score"] for s in data["stations"]]
-    assert scores == sorted(scores, reverse=True)
+    costs = [s["trip_cost"] for s in data["stations"]]
+    assert costs == sorted(costs)  # rank=cost by default: a farther station only if it costs less
     assert [s["route"] is not None for s in data["stations"]] == [i < 5 for i in range(data["count"])]
     every = _get(client, "/api/optimal", lat=lat + 0.01, lon=lon, radius_km=5, fuel="diesel", service="self",
                  routes=100)
@@ -319,7 +319,7 @@ def test_optimal_stations_and_routes(db: dict, client: Client, road_grid: tuple[
     near = _get(client, "/api/prices", lat=lat + 0.01, lon=lon, radius_km=5, fuel="diesel", service="self")
     assert set(ids) <= {f["id"] for f in near["features"]}
     by_distance = _get(client, "/api/optimal", lat=lat + 0.01, lon=lon, radius_km=5, fuel="diesel",
-                       service="self", price_weight=0)
+                       service="self", rank="distance")
     km = [s["drive_km"] for s in by_distance["stations"]]
     assert km == sorted(km)
 
@@ -332,7 +332,7 @@ def test_optimal_leaves_out_the_placeholder(db: dict, client: Client, road_grid:
 
 @pytest.mark.parametrize("params", [
     {}, {"lat": "45.6"}, {"lat": "45.6", "lon": "13.7", "radius_km": "30"},
-    {"lat": "45.6", "lon": "13.7", "radius_km": "0"}, {"lat": "45.6", "lon": "13.7", "price_weight": "2"},
+    {"lat": "45.6", "lon": "13.7", "radius_km": "0"}, {"lat": "45.6", "lon": "13.7", "rank": "price"},
     {"lat": "95", "lon": "13.7"}, {"lat": "45.6", "lon": "13.7", "routes": "2.5"},
     {"lat": "45.6", "lon": "13.7", "routes": "101"},
 ])

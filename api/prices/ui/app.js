@@ -25,6 +25,7 @@
   const SUGGEST_DELAY_MS = 300;      // pause in the typing before asking for suggestions
   const SUGGEST_MIN_CHARS = 3;
   const SUGGEST_LIMIT = 6;
+  const REFILL_LITRES = 40;          // as REFILL_LITRES of the API (api/prices/routing.py)
   const MAX_RADIUS_KM = 200;         // as MAX_RADIUS_KM of the API
   const SERVICES = ["self", "attended", ""];
   const ROUTE_COLOUR = "#7b2cbf";    // apart from the price colours, blue to red
@@ -34,7 +35,7 @@
   const RATING_TEXT = {
     "fine": "rated reliable",
     "not updated": "rated untrustworthy: prices often not updated for more than 7 days",
-    "implausible": "rated untrustworthy: prices often implausible or far from its peers",
+    "implausible": "rated untrustworthy: prices often implausible or far from those of similar stations",
     "both": "rated untrustworthy: prices often not updated and implausible",
     "too few days": "not rated: too few days with prices",
     "absent": "not rated: no prices in that quarter",
@@ -42,8 +43,8 @@
 
   const $ = (id) => document.getElementById(id);
   const state = {
-    days: [], fuels: [], date: null, fuel: "E5", service: "self",
-    reliable: false, suspect: false, mode: "view", radius: 5, prefer: 0.5,
+    days: [], fuels: [], date: null, fuel: "E5", service: "",
+    reliable: false, suspect: false, mode: "view", radius: 10, prefer: "cost",
     area: null,        // null (everywhere), {bbox: [minLon, minLat, maxLon, maxLat]} or {at: [lat, lon, km]}
     station: null,
   };
@@ -159,7 +160,7 @@
     state.area = bbox ? {bbox} : at ? {at} : null;
     if (at) { state.mode = "point"; state.radius = at[2]; }
     state.station = Number(p.get("station")) || null;
-    if (preferText(p.get("prefer"))) state.prefer = Number(p.get("prefer"));
+    if (preferText(p.get("prefer"))) state.prefer = p.get("prefer");
   }
 
   function writeHash() {
@@ -176,7 +177,7 @@
       p.set("at", [lat.toFixed(5), lon.toFixed(5), km].join(","));
     }
     if (state.station) p.set("station", state.station);
-    if (state.prefer !== 0.5) p.set("prefer", state.prefer);
+    if (state.prefer !== "cost") p.set("prefer", state.prefer);
     history.replaceState(null, "", "#" + p.toString().replaceAll("%2C", ","));
   }
 
@@ -206,7 +207,7 @@
     }
     $("reliable").checked = state.reliable;
     $("suspect").checked = state.suspect;
-    $("prefer").value = String(state.prefer);
+    $("prefer").value = state.prefer;
     showMode();
     updateDayButtons();
   }
@@ -227,9 +228,9 @@
     $("prev-day").disabled = !state.days.some((d) => d < state.date);
     $("next-day").disabled = !state.days.some((d) => d > state.date);
     const latest = latestDay();
-    $("date-hint").textContent = state.date !== latest ? `Today: ${latest}.`
-      : latest > state.lastLoaded ? `Today: the latest prices, reported to MIMIT up to ${state.lastLoaded} ` +
-        "08:00 (MIMIT publishes each day's prices the next morning)."
+    $("date-hint").textContent = state.date !== latest ? `Today is ${latest}.`
+      : latest > state.lastLoaded ? `Today: the latest prices available, as at 08:00 on ${state.lastLoaded}. ` +
+        "MIMIT publishes each day's prices the following morning."
       : "Today.";
   }
 
@@ -284,7 +285,8 @@
     });
     $("locate").addEventListener("click", () => (watchId === null ? follow() : stopFollowing()));
     $("prefer").addEventListener("change", () => {
-      state.prefer = Number($("prefer").value);
+      state.prefer = $("prefer").value;
+      if (state.station) closeStation();  // the route then goes to the new best station
       writeHash();
       if (state.area && state.area.at) findOptimal();
     });
@@ -554,20 +556,20 @@
     const [lat, lon, km] = state.area.at;
     const seq = ++optimalSeq;
     const box = $("optimal");
-    const head = el("h2", {}, "Best by price and distance");
+    const head = el("h2", {}, "Best stations nearby");
     box.hidden = false;
     if (km > MAX_OPTIMAL_KM) {
       optimal = null;
       drawRoutes();
       box.replaceChildren(head, el("p", {class: "muted"},
-        `Routes are found within ${MAX_OPTIMAL_KM} km: choose a smaller radius.`));
+        `Routes are only computed within ${MAX_OPTIMAL_KM} km: choose a smaller radius.`));
       return;
     }
     box.replaceChildren(head, el("p", {class: "muted"}, "Finding the routes…"));
     try {
       const result = await getJSON("optimal", {
         lat, lon, radius_km: km, date: dataDay(state.date), fuel: state.fuel, service: state.service,
-        reliable: state.reliable ? "true" : "", price_weight: state.prefer, routes: OPTIMAL_LIMIT});
+        reliable: state.reliable ? "true" : "", rank: state.prefer, routes: OPTIMAL_LIMIT});
       if (seq !== optimalSeq) return;
       optimal = result;
       routeStation = hasRoute(state.station) ? state.station : result.best;
@@ -605,15 +607,26 @@
     drawRoutes();
   }
 
+  /** What the best station saves compared with the closest one, the extra drive included. */
+  function savingText() {
+    const best = optimal.stations[0];
+    const closest = optimal.stations.reduce((a, b) => (b.drive_km < a.drive_km ? b : a));
+    if (closest.station_id === best.station_id) return "The closest station is also the cheapest overall.";
+    const saved = closest.trip_cost - best.trip_cost;
+    return `Saves €${saved.toFixed(2)} on a ${REFILL_LITRES} l refill compared with the closest station ` +
+      `(${closest.drive_km.toFixed(1)} km away), after the cost of the extra driving.`;
+  }
+
   function renderOptimal() {
     const shown = optimal.stations.slice(0, OPTIMAL_LIMIT);
     const parts = [
-      el("h2", {}, "Best by price and distance"),
+      el("h2", {}, "Best stations nearby"),
       el("p", {class: "muted"}, optimal.count
-        ? `${optimal.count} stations reachable by road within ${optimal.radius_km} km; ` +
-          `${preferText(String(optimal.price_weight)) || `price weight ${optimal.price_weight}`}.`
+        ? `${optimal.count} stations reachable by road within ${optimal.radius_km} km, ranked: ` +
+          `${preferText(optimal.rank)}.`
         : `No station reachable by road within ${optimal.radius_km} km for this fuel.`),
     ];
+    if (optimal.rank === "cost" && shown.length) parts.push(el("p", {}, savingText()));
     if (shown.length) {
       parts.push(el("ol", {class: "optimal-list"}, shown.map((s, i) => el("li",
         {"data-id": s.station_id, class: s.station_id === routeStation ? "selected" : null},
@@ -864,7 +877,7 @@
         item("Operator", d.operator),
         item("Type", d.station_type),
         item("Name", d.station_name),
-        item("Station id", String(st.station_id)),
+        item("Station ID", String(st.station_id)),
         item("Seen", st.first_seen && `${st.first_seen} to ${st.last_seen}`)),
       ratingNode,
       el("h3", {}, `Prices on ${st.date}`),
