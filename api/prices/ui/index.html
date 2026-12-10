@@ -43,21 +43,20 @@
       </div>
     </fieldset>
 
-    <div class="field">
-      <label for="address">Address</label>
-      <div class="combo">
-        <input type="search" id="address" placeholder="Search a street, town or place…"
-               role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="suggestions"
-               autocomplete="off" spellcheck="false" enterkeyhint="search">
-        <ul id="suggestions" role="listbox" aria-label="Places found" hidden></ul>
-      </div>
-    </div>
-
     <fieldset class="field">
       <legend>Area</legend>
       <div class="segmented">
         <label><input type="radio" name="mode" value="view" checked> Map view</label>
         <label><input type="radio" name="mode" value="point"> Around a point</label>
+      </div>
+      <div id="address-field" hidden>
+        <label for="address" class="visually-hidden">Address</label>
+        <div class="combo">
+          <input type="search" id="address" placeholder="Search a street, town or place…"
+                 role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="suggestions"
+                 autocomplete="off" spellcheck="false" enterkeyhint="search">
+          <ul id="suggestions" role="listbox" aria-label="Places found" hidden></ul>
+        </div>
       </div>
       <div class="row" id="point-options" hidden>
         <label for="radius">Radius</label>
@@ -79,7 +78,7 @@
           <option value="0.2">closest, even a bit dearer</option>
         </select>
       </div>
-      <p class="hint" id="area-hint">Move the map, then press <em>Search this area</em>.</p>
+      <p class="hint" id="area-hint"></p>
     </fieldset>
 
     <div class="field checks">

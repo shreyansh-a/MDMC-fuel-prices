@@ -7,8 +7,10 @@
  * the latest prices loaded, labelled as such. No build step: plain JavaScript and Leaflet.
  * Around a point, every new position (a click, the browser's location as it changes)
  * also asks /api/optimal for the best stations by price and driving distance, and the
- * route to the best one (or to the station selected) is drawn on the map. The address
- * bar suggests places as you type (/api/geocode) and searches around the one chosen.
+ * route to the best one (or to the station selected) is drawn on the map. A double click on
+ * the map searches around that point; a single click or a drag never moves the centre. In
+ * that mode the address bar suggests places as you type (/api/geocode) and searches around
+ * the one chosen.
  */
 "use strict";
 
@@ -213,9 +215,11 @@
     const point = state.mode === "point";
     $("point-options").hidden = !point;
     $("prefer-options").hidden = !point;
+    $("address-field").hidden = !point;
+    if (point) searchHere.getContainer().hidden = true;  // "Search this area" is for the map view
     $("area-hint").textContent = point
-      ? "Click the map to choose the centre."
-      : "Move the map, then press “Search this area”.";
+      ? "Search an address, use your location or double-click the map to choose the centre."
+      : "Move the map, then press “Search this area”; double-click the map to search around a point.";
   }
 
   function updateDayButtons() {
@@ -267,9 +271,10 @@
         if (state.mode === "view") {
           stopFollowing();
           clearCircle();
+          $("address").value = "";
           searchArea();
         } else if (!(state.area && state.area.at)) {
-          message("Click the map to choose the centre of the search.");
+          message("Search an address, use your location or double-click the map.");
         }
       });
     }
@@ -347,7 +352,8 @@
 
   function initMap() {
     const tiles = document.body.dataset;
-    map = L.map("map", {preferCanvas: true}).setView([42.5, 12.5], 6);
+    // a double click chooses the centre of a search instead of zooming in (see dblclick below)
+    map = L.map("map", {preferCanvas: true, doubleClickZoom: false}).setView([42.5, 12.5], 6);
     L.tileLayer(tiles.tileUrl, {maxZoom: 19, attribution: tiles.tileAttribution}).addTo(map);
     // routes under the station dots: their own pane, so their own canvas
     map.createPane("routes").style.zIndex = 390;
@@ -368,8 +374,7 @@
     map.on("moveend", () => {
       if (!moving && state.mode === "view") searchHere.getContainer().hidden = false;
     });
-    map.on("click", (e) => {
-      if (state.mode !== "point") return;
+    map.on("dblclick", (e) => {
       stopFollowing();  // a place chosen by hand replaces the followed location
       $("address").value = "";
       setPoint(e.latlng.lat, e.latlng.lng);

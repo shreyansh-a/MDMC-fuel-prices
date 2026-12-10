@@ -208,3 +208,5 @@ footer { margin-top: 20px; font-size: 12px; }
   #panel { width: 100%; height: 50%; border-right: 0; border-top: 1px solid var(--line); }
   #map { height: 50%; flex: none; }
 }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+#address-field { margin-top: 8px; }
