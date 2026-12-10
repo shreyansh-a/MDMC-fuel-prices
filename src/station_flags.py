@@ -41,6 +41,13 @@ The summary says how good the earlier flags were as a forecast of the later
 quarter: the share of flagged stations still flagged (persistence), and the
 share of the later flags that were already raised (coverage).
 
+Location: the last column, `location_flag`, says whether the station's
+registered coordinates look right (confirmed, likely ok, check, likely wrong),
+with nothing corrected by hand. It is read from the file written by
+`python src/location_audit.py --for-quarter YYYYQN` (OpenStreetMap and
+registry checks, which need web requests, so they are run separately), and is
+"not checked" without it. It does not change `flag` or `untrustworthy`.
+
 Files are downloaded with ingest.download_quarter() if missing. Raw files
 before 2026-02-10 use ';' and are skipped by curate.read_raw, so 2026 Q1 is
 only partly covered.
@@ -72,6 +79,7 @@ DATA_DIR = ROOT / "data"
 OUT_DIR = DATA_DIR / "flags"
 FUEL_MAP = ROOT / "docs" / "fuel_name_map.csv"
 FLAGGED = ("not updated", "implausible", "both")
+NOT_CHECKED = "not checked"  # location_flag when src/location_audit.py has not checked the quarter
 MOTORWAY = "Autostradale"
 STATION_COLUMNS = ["Nome Impianto", "Bandiera", "Tipo Impianto", "Comune", "Provincia"]
 
@@ -223,6 +231,33 @@ def score_stations(
     return scores.join(stations.set_index("idimpianto")[STATION_COLUMNS])
 
 
+def add_location_flags(
+    scores: pd.DataFrame,
+    year: int,
+    quarter: int,
+    provinces: tuple[str, ...] | list[str] | None = ingest.FVG_PROVINCES,
+    locations_dir: Path | str = OUT_DIR,
+) -> pd.DataFrame:
+    """Add `location_flag`: whether the station's registered coordinates look right.
+
+    Read from data/flags/station_locations-YYYYQN-<PROV_...>.csv, written by
+    `python src/location_audit.py --for-quarter YYYYQN` (which checks the
+    coordinates against OpenStreetMap, the town at the point and the quarter's
+    registry records; nothing is corrected by hand). Values: confirmed, likely
+    ok, check, likely wrong; "not checked" when the file or
+    the station is missing. Independent of `flag` and `untrustworthy`: a
+    station with wrong coordinates can still publish trustworthy prices.
+    """
+    path = Path(locations_dir) / f"station_locations-{quarter_label(year, quarter)}{_suffix(provinces)}.csv"
+    scores = scores.copy()
+    if path.exists():
+        found = pd.read_csv(path, index_col="idimpianto")["location_flag"]
+        scores["location_flag"] = found.reindex(scores.index).fillna(NOT_CHECKED)
+    else:
+        scores["location_flag"] = NOT_CHECKED
+    return scores
+
+
 def flag_quarter(
     year: int,
     quarter: int,
@@ -230,15 +265,18 @@ def flag_quarter(
     t: Thresholds = Thresholds(),
     data_dir: Path | str = DATA_DIR,
     previous: pd.DataFrame | None = None,
+    locations_dir: Path | str = OUT_DIR,
 ) -> pd.DataFrame:
     """Load a quarter and return its station flags (see score_stations).
 
-    `previous` is the result for the previous quarter, for the band.
+    `previous` is the result for the previous quarter, for the band. The last
+    column, `location_flag`, comes from the location audit's file in
+    `locations_dir` (see add_location_flags).
     """
     prices, stations = load_quarter(year, quarter, provinces, data_dir)
     scores = score_stations(daily_checks(prices, stations, t), stations, t, previous)
     scores.insert(0, "quarter", quarter_label(year, quarter))
-    return scores
+    return add_location_flags(scores, year, quarter, provinces, locations_dir)
 
 
 def compare_flags(before: pd.DataFrame, after: pd.DataFrame) -> pd.DataFrame:
@@ -336,6 +374,11 @@ def main() -> None:
         print(f"  {len(flags[label])} stations: " + ", ".join(f"{k} {v}" for k, v in counts.items()))
         print(f"  untrustworthy: {int(flags[label]['untrustworthy'].sum())} "
               f"({int(flags[label]['held_by_band'].sum())} held by the band); saved {dest}")
+        loc = flags[label]["location_flag"].value_counts()
+        if set(loc.index) == {NOT_CHECKED}:
+            print(f"  location_flag: not checked (run python src/location_audit.py --for-quarter {label})")
+        else:
+            print("  location_flag: " + ", ".join(f"{k} {v}" for k, v in loc.items()))
 
     labels = list(flags)
     for before, after in zip(labels, labels[1:]):

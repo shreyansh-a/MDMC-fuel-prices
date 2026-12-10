@@ -155,6 +155,7 @@ def load_quarter(rdb: RelationalDB, label: str, table: pd.DataFrame, provinces: 
         if own is None and not table.empty:
             flags, source = quarter_flags(table, label, provinces, flags_dir, rdb.run_flags(prev_label))
             own = rdb.add_run(label, flags, source)
+            rdb.link_locations(own, provinces, flags_dir)
         archive, live, missing = rdb.record_archive_load(label)
         log.info("%s: archive loaded (%d days from the archive, %d kept from live files, %d missing)",
                  label, archive, live, missing)

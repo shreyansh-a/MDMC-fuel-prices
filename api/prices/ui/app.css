@@ -103,7 +103,7 @@ button:disabled { opacity: .45; cursor: default; }
 .legend .bar {
   height: 10px;
   border-radius: 5px;
-  background: linear-gradient(to right, #2c7bb6, #abd9e9, #ffffbf, #fdae61, #d7191c);
+  background: linear-gradient(to right, #0e4a96, #3b82d6, #7d7d7d, #e0583a, #a50f15);  /* RAMP of app.js */
 }
 .legend .ticks { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
 .legend .key { font-size: 12px; color: var(--muted); margin-top: 4px; }
@@ -129,6 +129,7 @@ button:disabled { opacity: .45; cursor: default; }
 #list .price { font-weight: 700; font-variant-numeric: tabular-nums; grid-row: span 2; }
 #list .sub { color: var(--muted); font-size: 12px; }
 .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: 0; }
+.swatch.hollow { box-sizing: border-box; border: 2px solid #555; background: none; }  /* NO_PRICE of app.js */
 
 .combo { position: relative; }
 #address {
@@ -173,6 +174,8 @@ button:disabled { opacity: .45; cursor: default; }
 .map-label { font-size: 11px; font-weight: 600; padding: 1px 5px; }
 .cheaper { color: #2b8a3e; }
 .dearer { color: var(--warn); }
+/* the location note of a station whose point is likely wrong: under the name, in the warning colour */
+#list .sub.place, .optimal-list .sub.place { grid-column: 2; color: var(--warn); }
 .badge {
   display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 8px;
   background: #7b2cbf; color: #fff; font-size: 11px; font-weight: 600;

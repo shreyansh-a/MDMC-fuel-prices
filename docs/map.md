@@ -24,11 +24,14 @@ On the server it is served by the `api` service at **http://127.0.0.1:8000/**
 | **Include suspect prices** | shows prices outside 0.40–5.00 € and placeholders (8.888...), normally hidden |
 
 **On the map** each station is a dot coloured by its lowest price for the
-fuel and service chosen: blue is cheap, red expensive. The scale runs from the
+fuel and service chosen: blue is cheap, grey around the typical price, red
+expensive. No colour of the scale is pale, so every dot stands out on the map. The scale runs from the
 5th to the 95th percentile of the stations shown, so a few extreme prices do
 not flatten it; the legend gives its ends. A **dashed outline** marks a station
 rated untrustworthy in the quarter before ([ratings](api.md#ratings-and-quality-flags)).
-Grey dots have only suspect prices.
+Hollow dots (a grey outline only) have only suspect prices. A **📍?** after a name marks a station whose
+location on the map is likely wrong, with the reason in the list and when the
+mouse is over its dot ([station locations](#station-locations)).
 
 **The list** shows the 100 cheapest stations of the search; click one to see it.
 
@@ -52,19 +55,42 @@ route, a label gives that station's difference from it in cents (green below, re
 highlighted instead; its details open below. Closing the station goes back to
 the best route. Routes are only computed within 25 km: with a larger radius the box
 asks for a smaller one. A ⚠ marks a station rated untrustworthy: tick
-**Only reliable stations** to leave them out.
+**Only reliable stations** to leave them out. A **📍?** marks a station whose
+location is likely wrong, with the reason: it is ranked as the others, but its
+distance and route may be wrong.
 
 **A station** shows:
 
 - its details valid on the day (address, operator, type, name, MIMIT id) and
   the first and last day it had prices;
 - its rating, with the reason when untrustworthy;
+- its location check, with the reason ([station locations](#station-locations));
 - every price of the day, all fuels, with when it was reported: in red when
   older than 7 days, and with its [quality flags](fuel_prices_relational_metadata_english_only.md#qc_flag);
   the rows of the fuel and service chosen are in bold;
 - a chart of the last 90 days for the fuel and service chosen, one line per
   fuel name and service (a station can sell several E5 products); a line breaks
   on days without data, and the dashed line marks the day shown.
+
+### Station locations
+
+Some stations are registered at the wrong point: the Q8 of Via Aquileia in
+Pordenone, for example, sits in Udine on the map. Each quarter the registered
+coordinates are checked against OpenStreetMap and the registry
+([station_flags.md](station_flags.md#location-flag)), and the map shows the result:
+
+| Location check | On the map |
+|---|---|
+| likely wrong | **📍?** after the name and "Location likely wrong: <reason>" in the lists, the best stations and the dot's tooltip; a red note in the station's details |
+| check | a note in the station's details, with the reason |
+| confirmed, likely ok | a note in the station's details |
+| not checked | nothing |
+
+No station is left out for its location: a station marked 📍? is ranked as the
+others among the best stations, but its distance and route may be wrong.
+
+The dot stays where the station is registered: nothing is corrected by hand,
+so a likely wrong point stays on the map with its 📍? and the reason.
 
 **Links.** The address bar keeps the search, so a view can be bookmarked or
 sent:

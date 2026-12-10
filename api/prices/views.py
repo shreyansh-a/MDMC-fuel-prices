@@ -241,7 +241,9 @@ def prices(request: HttpRequest) -> dict:
         if feature is None:
             props = {"station_id": r["station_id"], **{f: r[f] for f in queries.STATION_FIELDS},
                      "rating": None if r["flag"] is None else {"flag": r["flag"],
-                                                               "untrustworthy": r["untrustworthy"]},
+                                                               "untrustworthy": r["untrustworthy"],
+                                                               "location": r["location_flag"],
+                                                               "location_reasons": r["location_reasons"]},
                      "prices": []}
             if "distance_km" in r:
                 props["distance_km"] = round(float(r["distance_km"]), 2)
@@ -280,6 +282,8 @@ def optimal(request: HttpRequest) -> dict:
     default 0.85: 1 ranks by price only, 0 by distance only), routes (how many of
     the best stations get their route, default 5, at most 100). Suspect prices are
     left out. A station is ranked once per fuel class, with its cheapest price.
+    Every station is kept, also those whose location is likely wrong: rating.location
+    says so, and the map marks them.
     """
     lat, lon = _number(request, "lat"), _number(request, "lon")
     if lat is None or lon is None:

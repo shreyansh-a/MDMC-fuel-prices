@@ -144,7 +144,8 @@ GET /api/prices?date=2026-07-15&fuel=diesel&service=self&lat=45.6495&lon=13.7768
       "address": "FABIO SEVERO 2 34133",
       "municipality": "TRIESTE",
       "province": "TS",
-      "rating": {"flag": "fine", "untrustworthy": false},
+      "rating": {"flag": "fine", "untrustworthy": false, "location": "confirmed",
+                 "location_reasons": "on the map under its ID (12 m)"},
       "prices": [{
         "fuel": "Gasolio", "standard": "B7", "class": "diesel", "unit": "EUR/l",
         "self_service": true, "price": 2.049, "reported_at": "2026-07-14T13:04:29", "suspect": false
@@ -175,7 +176,7 @@ GET /api/prices?date=2026-07-15&fuel=diesel&service=self&lat=45.6495&lon=13.7768
 | `station_name`, `brand`, `operator` | as published; `station_name` is sometimes only a code |
 | `station_type` | as published: `Stradale` (road) or `Autostradale` (motorway); older archives also use `Strada Statale` and `Altro` |
 | `address`, `municipality`, `province` | as published |
-| `rating` | `{flag, untrustworthy}`, see [Ratings](#ratings-and-quality-flags); `null` if the day has no rating |
+| `rating` | `{flag, untrustworthy, location, location_reasons}`, see [Ratings](#ratings-and-quality-flags); `null` if the day has no rating |
 | `distance_km` | distance from the circle's centre (only with `lat`/`lon`/`radius_km`) |
 | `prices` | the station's prices that day, ordered by standard, fuel name, self before attended |
 
@@ -216,7 +217,8 @@ GET /api/stations/46821?date=2026-07-15
   },
   "first_seen": "2026-04-01",
   "last_seen": "2026-12-08",
-  "rating": {"flag": "fine", "untrustworthy": false, "quarter": "2026Q2"},
+  "rating": {"flag": "fine", "untrustworthy": false, "quarter": "2026Q2",
+             "location": "confirmed", "location_reasons": "on the map under its ID (12 m)"},
   "prices": [
     {"fuel": "Gasolio", "standard": "B7", "class": "diesel", "self_service": true,
      "price": 2.049, "reported_at": "2026-07-14T13:04:29", "qc_flags": []},
@@ -234,7 +236,7 @@ GET /api/stations/46821?date=2026-07-15
 |---|---|
 | `details` | the station version valid on `date`: the fields of `/api/prices` plus `latitude`, `longitude` and `valid_from`/`valid_to` (`[valid_from, valid_to)`, `valid_to` `null` = still current); `null` if the registry never had the station |
 | `first_seen`, `last_seen` | first and last day with a price in the database |
-| `rating` | `{flag, untrustworthy, quarter}`, or `null` |
+| `rating` | `{flag, untrustworthy, quarter, location, location_reasons}`, or `null` |
 | `prices[].qc_flags` | every quality flag of the price, stored or derived; `[]` if none. Unlike `/api/prices`, suspect prices are always included |
 
 404 if the station is not in the database.
@@ -300,6 +302,9 @@ average (10 km: 0.3 km) but skips a clearly dearer neighbour.
 
 A station is ranked once per fuel class, with its
 cheapest price for the `fuel` and `service` asked; suspect prices are left out.
+Stations whose registered point is likely wrong are kept: their `rating.location`
+(`likely wrong`, see [Ratings](#ratings-and-quality-flags)) says so, as their
+distance and route may be wrong too.
 The route starts at `lat`, `lon` and ends at the station: its first and last legs
 are the straight lines to the nearest roads.
 
@@ -317,7 +322,8 @@ GET /api/optimal?lat=46.0637&lon=13.2346&radius_km=2&fuel=diesel&service=self&pr
   "stations": [
     {"station_id": 15815, "brand": "Api-Ip", "station_name": "Covacich snc",
      "address": "Via Marsala 29 33100", "municipality": "UDINE", "province": "UD",
-     "rating": {"flag": "both", "untrustworthy": true},
+     "rating": {"flag": "both", "untrustworthy": true, "location": "likely ok",
+                "location_reasons": "same brand mapped 9 m away (Api-Ip)"},
      "fuel": "Gasolio Oro Diesel", "standard": "B7", "class": "diesel", "self_service": true,
      "price": 1.597, "reported_at": "2025-05-14T07:23:23",
      "straight_km": 1.31, "drive_km": 1.49, "drive_min": 2.0, "score": 0.897,
@@ -392,6 +398,22 @@ latest earlier rating stands in.
 `untrustworthy` is `true` for `not updated`, `implausible` and `both`;
 a station flagged in the quarter before stays flagged until the share
 falls below 30% (the band, see station_flags.md).
+
+**Location check** (`location`). The same quarter's stations are also checked
+for their **registered coordinates** ([station_flags.md](station_flags.md#location-flag)):
+is the station really at its point on the map? It is independent of `flag`: a
+station can publish reliable prices from a wrong point.
+
+| `location` | |
+|---|---|
+| `confirmed` | on OpenStreetMap under its MIMIT ID (or a former ID) within 150 m |
+| `likely ok` | a station of the same brand is mapped within 150 m, in the registered town |
+| `check` | not enough evidence either way |
+| `likely wrong` | strong evidence the point is wrong (another town, the station mapped far away...) |
+| `null` | not checked |
+
+`location_reasons` says what led to it (e.g. "point is in Udine, not Pordenone").
+No station is left out for its location, in any endpoint.
 
 **Quality flags** (`qc_flags`) mark problems found when the raw files were
 cleaned: placeholder prices, unreadable or future dates, prices older than a
