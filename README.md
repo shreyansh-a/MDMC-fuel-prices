@@ -1,5 +1,58 @@
 # MDMC-fuel-prices
-MDMC project for curating fuel price data in Italy
+
+Daily fuel prices of Italy (MIMIT open data) on a map.
+
+![The map: stations of Friuli Venezia Giulia coloured by price, cheapest listed first](docs/map_screenshot.jpg)
+
+## Run the web app
+
+You need **Git** and **Docker** (with Docker Compose).
+
+1. **Get the code**
+
+   ```
+   git clone https://github.com/shreyansh-a/MDMC-fuel-prices.git
+   cd MDMC-fuel-prices
+   ```
+
+2. **Create the settings file**
+
+   ```
+   cp deploy/.env.example deploy/.env
+   ```
+
+   Open `deploy/.env` and replace the two passwords
+   (`POSTGRES_PASSWORD` and `FUEL_PRICES_READER_PASSWORD`).
+
+3. **Start it**
+
+   ```
+   docker compose -f deploy/compose.yaml up -d --build
+   ```
+
+4. **Wait for the first data load**
+
+   ```
+   docker compose -f deploy/compose.yaml logs -f worker
+   ```
+
+   The first start downloads the price history (a few minutes) and the road
+   map used by **Best stations nearby** (about 10 minutes). Press `Ctrl+C` to
+   stop watching (the app keeps running).
+
+5. **Open the map** at <http://127.0.0.1:8000/>
+
+   Prices are updated every day without you doing anything.
+
+## Stop it
+
+```
+docker compose -f deploy/compose.yaml down
+```
+
+The data is kept: step 3 starts it again.
+
+More details (all settings, health checks, reset): [docs/server.md](docs/server.md).
 
 ## Activity log
 
