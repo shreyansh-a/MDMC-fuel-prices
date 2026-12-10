@@ -5,7 +5,7 @@
  * so that a view can be bookmarked or shared; `date` is left out on the default day, today
  * (Rome time). MIMIT publishes a day's prices the next morning, so until then today shows
  * the latest prices loaded, labelled as such. No build step: plain JavaScript and Leaflet.
- * Around a point, every new position (a click, the browser's location as it changes)
+ * Around a point, every new position (a double click, an address, the browser's location)
  * also asks /api/optimal for the best stations by price and driving distance, and the
  * route to the best one (or to the station selected) is drawn on the map. A double click on
  * the map searches around that point; a single click or a drag never moves the centre. In
@@ -25,7 +25,7 @@
   const SUGGEST_DELAY_MS = 300;      // pause in the typing before asking for suggestions
   const SUGGEST_MIN_CHARS = 3;
   const SUGGEST_LIMIT = 6;
-  const REFILL_LITRES = 40;          // as REFILL_LITRES of the API (api/prices/routing.py)
+  const DEFAULT_PREFER = 0.85;       // "cheapest": price weights tuned on real data (docs/api.md)
   const MAX_RADIUS_KM = 200;         // as MAX_RADIUS_KM of the API
   const SERVICES = ["self", "attended", ""];
   const ROUTE_COLOUR = "#7b2cbf";    // apart from the price colours, blue to red
@@ -44,9 +44,11 @@
   const $ = (id) => document.getElementById(id);
   const state = {
     days: [], fuels: [], date: null, fuel: "E5", service: "",
-    reliable: false, suspect: false, mode: "view", radius: 10, prefer: "cost",
+    reliable: false, suspect: false, mode: "view", radius: 5, prefer: DEFAULT_PREFER,
     area: null,        // null (everywhere), {bbox: [minLon, minLat, maxLon, maxLat]} or {at: [lat, lon, km]}
     station: null,
+    lastLoaded: null,  // the latest day with prices in the database
+    pendingToday: null,  // today, while its prices are not published yet: it shows lastLoaded's
   };
   let map, markers, circle, ring, searchHere, routes;
   let data = null, rows = [], scale = null;
@@ -140,7 +142,18 @@
   const latestDay = () => state.days[state.days.length - 1] || null;
   const romeToday = () => new Intl.DateTimeFormat("en-CA", {timeZone: "Europe/Rome"}).format(new Date());
   /** The day whose prices are shown for `day`: today, before MIMIT publishes it, the latest loaded. */
-  const dataDay = (day) => (state.lastLoaded && day > state.lastLoaded ? state.lastLoaded : day);
+  const dataDay = (day) => (day === state.pendingToday ? state.lastLoaded : day);
+
+  /** The unit of the fuel chosen, e.g. "€/l". */
+  const fuelUnit = () => unitLabel((state.fuels.find((f) => f.code === state.fuel) ||
+                                    state.fuels.find((f) => f.class === state.fuel) || {}).unit);
+
+  /** A price against the average of the radius, in cents, e.g. "−2.4 c/l" (green) or "+1.0 c/l" (red). */
+  function vsAverage(price, average) {
+    const cents = Math.round((price - average) * 1000) / 10;
+    const text = `${cents < 0 ? "−" : cents > 0 ? "+" : "±"}${Math.abs(cents).toFixed(1)} ${fuelUnit().replace("€", "c")}`;
+    return el("span", {class: cents < 0 ? "cheaper" : cents > 0 ? "dearer" : null}, text);
+  }
 
   /** The label of a "Best station" choice (index.html), undefined for an unknown value. */
   const preferText = (value) => [...$("prefer").options].find((o) => o.value === value)?.textContent;
@@ -160,12 +173,12 @@
     state.area = bbox ? {bbox} : at ? {at} : null;
     if (at) { state.mode = "point"; state.radius = at[2]; }
     state.station = Number(p.get("station")) || null;
-    if (preferText(p.get("prefer"))) state.prefer = p.get("prefer");
+    if (preferText(p.get("prefer"))) state.prefer = Number(p.get("prefer"));
   }
 
   function writeHash() {
     const p = new URLSearchParams();
-    // the latest day is the default: left out, a reload or a bookmark shows the newest day
+    // the latest day (today) is the default: left out, a reload or a bookmark shows the newest day
     if (state.date && state.date !== latestDay()) p.set("date", state.date);
     p.set("fuel", state.fuel);
     p.set("service", state.service);
@@ -177,7 +190,7 @@
       p.set("at", [lat.toFixed(5), lon.toFixed(5), km].join(","));
     }
     if (state.station) p.set("station", state.station);
-    if (state.prefer !== "cost") p.set("prefer", state.prefer);
+    if (state.prefer !== DEFAULT_PREFER) p.set("prefer", state.prefer);
     history.replaceState(null, "", "#" + p.toString().replaceAll("%2C", ","));
   }
 
@@ -187,8 +200,7 @@
     const fuel = $("fuel");
     const classes = el("optgroup", {label: "Fuel classes"});
     const standards = el("optgroup", {label: "Fuels (EN 16942)"});
-    const classNames = {petrol: "Petrol (all)", diesel: "Diesel (all, incl. HVO)", lpg: "LPG",
-                        natural_gas: "Natural gas (CNG + LNG)"};
+    const classNames = {petrol: "Petrol (all)", diesel: "Diesel (all, incl. HVO)", lpg: "LPG"};
     for (const c of state.classes) classes.append(el("option", {value: c}, classNames[c] || c));
     for (const f of state.fuels) {
       standards.append(el("option", {value: f.code}, `${f.code} – ${f.name} (${unitLabel(f.unit)})`));
@@ -207,7 +219,7 @@
     }
     $("reliable").checked = state.reliable;
     $("suspect").checked = state.suspect;
-    $("prefer").value = state.prefer;
+    $("prefer").value = String(state.prefer);
     showMode();
     updateDayButtons();
   }
@@ -227,11 +239,10 @@
     $("date").textContent = longDay(state.date);
     $("prev-day").disabled = !state.days.some((d) => d < state.date);
     $("next-day").disabled = !state.days.some((d) => d > state.date);
-    const latest = latestDay();
-    $("date-hint").textContent = state.date !== latest ? `Today is ${latest}.`
-      : latest > state.lastLoaded ? `Today: the latest prices available, as at 08:00 on ${state.lastLoaded}. ` +
+    $("date-hint").textContent = state.date === state.pendingToday
+      ? `Today: the latest prices available, as at 08:00 on ${state.lastLoaded}. ` +
         "MIMIT publishes each day's prices the following morning."
-      : "Today.";
+      : state.date === latestDay() ? "The latest day loaded." : `Today is ${romeToday()}.`;
   }
 
   function setDate(day) {
@@ -262,7 +273,7 @@
     // suspect prices are never ranked by /api/optimal: no new route search
     $("suspect").addEventListener("change", () => {
       state.suspect = $("suspect").checked;
-      search({routes: false});
+      search({withRoutes: false});
       if (state.station) showStation(state.station, false);
     });
     for (const input of document.querySelectorAll("input[name=mode]")) {
@@ -285,7 +296,7 @@
     });
     $("locate").addEventListener("click", () => (watchId === null ? follow() : stopFollowing()));
     $("prefer").addEventListener("change", () => {
-      state.prefer = $("prefer").value;
+      state.prefer = Number($("prefer").value);
       if (state.station) closeStation();  // the route then goes to the new best station
       writeHash();
       if (state.area && state.area.at) findOptimal();
@@ -569,7 +580,7 @@
     try {
       const result = await getJSON("optimal", {
         lat, lon, radius_km: km, date: dataDay(state.date), fuel: state.fuel, service: state.service,
-        reliable: state.reliable ? "true" : "", rank: state.prefer, routes: OPTIMAL_LIMIT});
+        reliable: state.reliable ? "true" : "", price_weight: state.prefer, routes: OPTIMAL_LIMIT});
       if (seq !== optimalSeq) return;
       optimal = result;
       routeStation = hasRoute(state.station) ? state.station : result.best;
@@ -607,15 +618,8 @@
     drawRoutes();
   }
 
-  /** What the best station saves compared with the closest one, the extra drive included. */
-  function savingText() {
-    const best = optimal.stations[0];
-    const closest = optimal.stations.reduce((a, b) => (b.drive_km < a.drive_km ? b : a));
-    if (closest.station_id === best.station_id) return "The closest station is also the cheapest overall.";
-    const saved = closest.trip_cost - best.trip_cost;
-    return `Saves €${saved.toFixed(2)} on a ${REFILL_LITRES} l refill compared with the closest station ` +
-      `(${closest.drive_km.toFixed(1)} km away), after the cost of the extra driving.`;
-  }
+  /** Mean price of every station reachable within the radius (the same fuel and service). */
+  const optimalAverage = () => optimal.stations.reduce((sum, s) => sum + s.price, 0) / optimal.stations.length;
 
   function renderOptimal() {
     const shown = optimal.stations.slice(0, OPTIMAL_LIMIT);
@@ -623,10 +627,9 @@
       el("h2", {}, "Best stations nearby"),
       el("p", {class: "muted"}, optimal.count
         ? `${optimal.count} stations reachable by road within ${optimal.radius_km} km, ranked: ` +
-          `${preferText(optimal.rank)}.`
+          `${preferText(String(optimal.price_weight)) || `price weight ${optimal.price_weight}`}.`
         : `No station reachable by road within ${optimal.radius_km} km for this fuel.`),
     ];
-    if (optimal.rank === "cost" && shown.length) parts.push(el("p", {}, savingText()));
     if (shown.length) {
       parts.push(el("ol", {class: "optimal-list"}, shown.map((s, i) => el("li",
         {"data-id": s.station_id, class: s.station_id === routeStation ? "selected" : null},
@@ -667,11 +670,25 @@
     const [lon, lat] = optimal.origin.coordinates;
     L.circleMarker([lat, lon], {pane: "routes", radius: 6, color: "#fff", weight: 2, fillColor: "#111",
                                 fillOpacity: 1, interactive: false}).addTo(routes);
+    // the average of the radius, joined to the circle's edge (north-east), and the chosen station against it
+    const average = optimalAverage();
+    const label = (latlng, direction, content) => L.tooltip({permanent: true, direction, className: "map-label"})
+      .setLatLng(latlng).setContent(content).addTo(routes);
+    const edge = (km) => [lat + km / 111.32 * Math.SQRT1_2,
+                          lon + km / (111.32 * Math.cos(lat * Math.PI / 180)) * Math.SQRT1_2];
+    const km = optimal.radius_km;
+    L.polyline([edge(km), edge(km * 1.25)], {pane: "routes", color: "#1f5fa8", weight: 2,
+                                              interactive: false}).addTo(routes);
+    label(edge(km * 1.25), "right", el("span", {}, `avg ${formatPrice(average)} ${fuelUnit()}`));
+    if (chosen) {
+      const [x, y] = chosen.geometry.coordinates;
+      label([y, x], "top", vsAverage(chosen.price, average));
+    }
   }
 
   // ----------------------------------------------------------------- prices
 
-  async function search({fit = false, routes = true} = {}) {
+  async function search({fit = false, withRoutes = true} = {}) {
     const params = {date: dataDay(state.date), fuel: state.fuel, service: state.service,
                     reliable: state.reliable ? "true" : "", suspect: state.suspect ? "true" : ""};
     if (state.area && state.area.bbox) params.bbox = state.area.bbox.join(",");
@@ -679,7 +696,7 @@
     const seq = ++pricesSeq;
     writeHash();
     if (!(state.area && state.area.at)) clearOptimal();
-    else if (routes) findOptimal();
+    else if (withRoutes) findOptimal();
     busy(true);
     try {
       const result = await getJSON("prices", params);
@@ -761,8 +778,7 @@
 
   function renderSummary() {
     const s = data.stats;
-    const unit = unitLabel((state.fuels.find((f) => f.code === state.fuel) ||
-                            state.fuels.find((f) => f.class === state.fuel) || {}).unit);
+    const unit = fuelUnit();
     const parts = [
       el("h2", {}, `${data.date === state.date ? data.date : `Today, ${state.date} (latest prices: ${data.date})`}` +
          ` · ${$("fuel").selectedOptions[0].textContent.split(" – ")[0]}`),
@@ -985,14 +1001,18 @@
     busy(false);
     state.days = dates.days;
     state.fuels = fuels.fuels;
-    state.classes = fuels.classes;
+    // no "natural gas" class: CNG (cars) and LNG (trucks) are not interchangeable, so not compared
+    state.classes = fuels.classes.filter((c) => c !== "natural_gas");
     if (!state.days.length) {
       message("The database has no prices yet: the server is still loading them.");
       return;
     }
     state.lastLoaded = dates.last;
     const today = romeToday();
-    if (today > dates.last) state.days.push(today);  // today, before its prices are published
+    if (today > dates.last) {  // today, before its prices are published
+      state.pendingToday = today;
+      state.days.push(today);
+    }
     if (!state.date) state.date = latestDay();
     fillForm();
 

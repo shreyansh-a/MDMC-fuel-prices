@@ -13,13 +13,13 @@ On the server it is served by the `api` service at **http://127.0.0.1:8000/**
 | Control | |
 |---|---|
 | **Day** | a calendar that highlights the days with prices (today included: it shows the latest prices until today's are published); ‹ and › jump to the previous or next day with prices, skipping the gaps. A day that is not loaded shows the nearest loaded days |
-| **Fuel** | a fuel standard (E5, B7, XTL, LPG, CNG, LNG) or a class (petrol, diesel, LPG, natural gas), as `fuel` in [`/api/prices`](api.md#get-apiprices) |
+| **Fuel** | a fuel standard (E5, B7, XTL, LPG, CNG, LNG) or a class (petrol, diesel, LPG; no natural gas class: CNG and LNG are not interchangeable), as `fuel` in [`/api/prices`](api.md#get-apiprices) |
 | **Service** | self-service, attended or both (the default) |
 | **Area: Map view** | at first, every station of the database, and the map fits them; after moving the map, **Search this area** searches what is on screen. A double click on the map searches **Around a point** there; a single click or a drag never moves the centre |
-| **Area: Around a point** | double-click the map, search an address or **Use my location** to search a circle of the chosen radius (10 km by default); the list then shows each station's distance |
+| **Area: Around a point** | double-click the map, search an address or **Use my location** to search a circle of the chosen radius (5 km by default); the list then shows each station's distance |
 | **Address** | around a point only: places are suggested as you type (arrows and Enter, or a click, to choose); Enter without a suggestion searches the address. The search then runs around it ([`/api/geocode`](api.md#get-apigeocode)) |
 | **Use my location** | follows the browser's location: the search moves with you, again every time you have moved 200 m. **Stop following**, a double click on the map, an address or **Map view** ends it |
-| **Best station** | around a point, how the [best stations](#best-stations-nearby) are ranked: **cheapest overall, including the drive** (the default) or **closest** |
+| **Best station** | around a point, how the [best stations](#best-stations-nearby) are ranked: **cheapest** (the default), **balanced** or **closest** |
 | **Only reliable stations** | leaves out the stations rated untrustworthy |
 | **Include suspect prices** | shows prices outside 0.40–5.00 € and placeholders (8.888...), normally hidden |
 
@@ -38,17 +38,17 @@ Around a point, every time the centre changes (an address, a double click on the
 a link, the radius, or your location as it moves) and every time the fuel, service, day or
 reliable filter changes, the page asks [`/api/optimal`](api.md#get-apioptimal)
 for the stations worth driving to, and shows above the list the five best,
-with the distance and time by road. The ranking is the **Best station** choice,
-sent as `rank`: **cheapest overall** (`cost`) counts a 40 l refill plus the fuel
-burnt driving there and back, so a farther station wins only if it saves money
-(the box says how much, compared with the closest station; see
-[`/api/optimal`](api.md#get-apioptimal) for the check on real data);
-**closest** (`distance`) ranks by driving distance. Changing it closes the
-station open, so the route goes to the new best.
+with the distance and time by road. The ranking is a trade-off of price and
+driving distance; the **Best station** choice is its `price_weight`: `0.85`
+cheapest, `0.55` balanced, `0.25` closest, weights chosen on real data (see
+[`/api/optimal`](api.md#get-apioptimal)). Changing it closes the station open,
+so the route goes to the new best.
 
 **On the map** the route to the best station is drawn in purple, highlighted
 with a white edge, on top of the faint routes to the other four; the black dot
-is the start. Click one of the five (in the box or on the map) to see its route
+is the start. A label joined to the circle gives the average price of the stations
+reachable within the radius (same fuel and service); at the end of the highlighted
+route, a label gives that station's difference from it in cents (green below, red above). Click one of the five (in the box or on the map) to see its route
 highlighted instead; its details open below. Closing the station goes back to
 the best route. Routes are only computed within 25 km: with a larger radius the box
 asks for a smaller one. A ⚠ marks a station rated untrustworthy: tick
@@ -80,7 +80,7 @@ http://127.0.0.1:8000/#date=2026-07-15&fuel=diesel&service=self&at=45.6495,13.77
 | `bbox=min_lon,min_lat,max_lon,max_lat` | a map-view search |
 | `at=lat,lon,km` | a search around a point |
 | `station` | the station open |
-| `prefer` | the **Best station** choice: `distance` for closest (absent: cheapest overall) |
+| `prefer` | the **Best station** choice: `0.55` balanced, `0.25` closest (absent: cheapest, `0.85`) |
 
 ## How it is built
 

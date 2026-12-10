@@ -22,17 +22,6 @@ if SRC_DIR.is_dir() and str(SRC_DIR) not in sys.path:
 
 log = logging.getLogger(__name__)
 
-# rank=cost: what a refill costs, the fuel burnt driving there and back included, so a
-# farther station wins only if it saves money (checked on real FVG data: docs/api.md)
-REFILL_LITRES = 40
-CONSUMPTION_L_PER_KM = 0.07  # an average car, 7 l/100 km
-RANKS = ("cost", "distance")
-
-
-def trip_cost(price: float, drive_km: float) -> float:
-    """EUR: REFILL_LITRES at `price`, plus the fuel to drive `drive_km` there and back."""
-    return price * (REFILL_LITRES + 2 * drive_km * CONSUMPTION_L_PER_KM)
-
 _lock = threading.Lock()
 _graph = None
 
@@ -92,10 +81,11 @@ def stations_frame(rows: list[dict]):
             .reset_index(drop=True))
 
 
-def optimal(rows: list[dict], lat: float, lon: float, radius_km: float, rank: str, routes: int) -> list[dict]:
-    """The stations of `rows` within `radius_km` of (lat, lon) that can be reached by road, best
-    first: by `trip_cost` (rank "cost") or by driving distance ("distance"); the first `routes`
-    with their route (a few kB each), the others with route None."""
+def optimal(rows: list[dict], lat: float, lon: float, radius_km: float, price_weight: float,
+            routes: int) -> list[dict]:
+    """The stations of `rows` within `radius_km` of (lat, lon) that can be reached by road,
+    best trade-off between price and driving distance first; the first `routes` with their
+    route (a few kB each), the others with route None."""
     import optimal_station
 
     road = graph()
@@ -103,10 +93,8 @@ def optimal(rows: list[dict], lat: float, lon: float, radius_km: float, rank: st
     if stations.empty:
         return []
     classes = sorted(stations["fuel_class"].unique())
-    found = optimal_station.find_stations(road, stations, lon, lat, radius_km, classes, routes=True)
-    found["trip_cost"] = trip_cost(found["price"], found["drive_km"])
-    by = ["trip_cost", "drive_km"] if rank == "cost" else ["drive_km", "price"]
-    found = found.sort_values(by, kind="stable")
+    found = optimal_station.find_stations(road, stations, lon, lat, radius_km, classes, price_weight,
+                                          routes=True)
     out = []
     for i, r in enumerate(found.itertuples(index=False)):
         out.append({
@@ -116,7 +104,7 @@ def optimal(rows: list[dict], lat: float, lon: float, radius_km: float, rank: st
             "fuel": r.fuel_name, "standard": r.fuel_standard_name, "class": r.fuel_class,
             "self_service": r.self_service == 1, "price": float(r.price), "reported_at": r.reported_at,
             "straight_km": round(float(r.straight_km), 2), "drive_km": round(float(r.drive_km), 2),
-            "drive_min": round(float(r.drive_min), 1), "trip_cost": round(float(r.trip_cost), 2),
+            "drive_min": round(float(r.drive_min), 1), "score": round(float(r.score), 3),
             "geometry": {"type": "Point", "coordinates": [float(r.longitude), float(r.latitude)]},
             "route": None if i >= routes else {
                 "type": "LineString", "coordinates": [[round(x, 6), round(y, 6)] for x, y in r.route]},

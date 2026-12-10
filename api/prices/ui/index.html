@@ -63,8 +63,8 @@
         <select id="radius">
           <option value="1">1 km</option>
           <option value="2">2 km</option>
-          <option value="5">5 km</option>
-          <option value="10" selected>10 km</option>
+          <option value="5" selected>5 km</option>
+          <option value="10">10 km</option>
           <option value="25">25 km</option>
           <option value="50">50 km</option>
         </select>
@@ -73,8 +73,9 @@
       <div class="row" id="prefer-options" hidden>
         <label for="prefer">Best station</label>
         <select id="prefer">
-          <option value="cost" selected>cheapest overall, including the drive</option>
-          <option value="distance">closest</option>
+          <option value="0.85" selected>cheapest</option>
+          <option value="0.55">balanced</option>
+          <option value="0.25">closest</option>
         </select>
       </div>
       <p class="hint" id="area-hint"></p>

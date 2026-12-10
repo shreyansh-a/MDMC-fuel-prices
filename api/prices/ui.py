@@ -55,4 +55,3 @@ def index(request: HttpRequest) -> HttpResponse:
     ])
     response["Cache-Control"] = "no-cache"
     return response
-

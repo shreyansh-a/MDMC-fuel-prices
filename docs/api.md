@@ -269,8 +269,8 @@ Days without data are absent, not `null`. Suspect prices are included.
 ## `GET /api/optimal`
 
 Around a point, the stations worth driving to: those within `radius_km` in a
-straight line that can be reached by road, ranked by what a refill really costs
-(or by driving distance), the best with their route. It runs
+straight line that can be reached by road, ranked by a trade-off between price
+and driving distance, the best with their route. It runs
 [`src/optimal_station.py`](../src/optimal_station.py) on the prices of the
 database; the [map](map.md#best-stations-nearby) calls it whenever the
 centre of an "around a point" search changes.
@@ -280,32 +280,38 @@ centre of an "around a point" search changes.
 | `lat`, `lon` | (required) | the start |
 | `radius_km` | `5` | more than 0, at most 25 (the route search grows with it) |
 | `date`, `fuel`, `service`, `reliable` | | as in `/api/prices` |
-| `rank` | `cost` | `cost`: by `trip_cost`, cheapest first; `distance`: by `drive_km`, nearest first |
+| `price_weight` | `0.85` | 0–1: the weight of the price in the score; `1` ranks by price only, `0` by driving distance only. The map sends `0.85` (cheapest), `0.55` (balanced) or `0.25` (closest) |
 | `routes` | `5` | how many of the best stations get their route (0–100); the others have `route: null` |
 
 How it ranks: the start and each station are joined to the nearest road of the
 OpenStreetMap network; the fastest route (by travel time, with the speed limits
-of the map) gives `drive_km` and `drive_min`. `trip_cost` (EUR) is a 40 l refill
-at the station's price plus the fuel burnt driving there and back (7 l/100 km):
-`price × (40 + 2 × drive_km × 0.07)`, so a farther station comes first only if
-its lower price pays for the extra driving (`REFILL_LITRES`, `CONSUMPTION_L_PER_KM`
-in [`api/prices/routing.py`](../api/prices/routing.py)). Checked on real data
-(2026-12-09, 230 points of FVG, petrol and diesel, 10 km): compared with the
-nearest station it saves €1.77 on average and never loses money, while ranking
-by pump price alone lost money in 36% of the points (up to €6.21). A station is ranked once per fuel class, with its
+of the map) gives `drive_km` and `drive_min`. `score` is
+`1 − (price_weight × price rank + (1 − price_weight) × distance rank)`, both ranks
+scaled 0–1 among the stations found (the price within its fuel class), so 1 is
+the cheapest and nearest.
+
+**The map's weights**, chosen on real data (2026-12-09, E5 and B7, against the
+nearest station), at the map's default radius of 5 km (340 points of FVG) and
+checked at 10 km (230 points): `1` saves 4.0 c/l on average for 2.0 km more
+driving (10 km: 6.1 c/l, 4.7 km). `0.85` keeps 98% of that saving with less
+driving (82% of it; 10 km: 78%); `0.55` is the knee, 87% of the saving for 56%
+of the driving (10 km: 85% for 33%); `0.25` stays within 0.1 km of the nearest on
+average (10 km: 0.3 km) but skips a clearly dearer neighbour.
+
+A station is ranked once per fuel class, with its
 cheapest price for the `fuel` and `service` asked; suspect prices are left out.
 The route starts at `lat`, `lon` and ends at the station: its first and last legs
 are the straight lines to the nearest roads.
 
 ```
-GET /api/optimal?lat=46.0637&lon=13.2346&radius_km=2&fuel=diesel&service=self&routes=1
+GET /api/optimal?lat=46.0637&lon=13.2346&radius_km=2&fuel=diesel&service=self&price_weight=0.5&routes=1
 ```
 
 ```json
 {
   "date": "2026-12-08",
   "origin": {"type": "Point", "coordinates": [13.2346, 46.0637]},
-  "radius_km": 2.0, "rank": "cost",
+  "radius_km": 2.0, "price_weight": 0.5,
   "filters": {"fuel": ["B7", "XTL"], "service": "self", "reliable": false},
   "count": 18, "best": 15815,
   "stations": [
@@ -314,12 +320,12 @@ GET /api/optimal?lat=46.0637&lon=13.2346&radius_km=2&fuel=diesel&service=self&ro
      "rating": {"flag": "both", "untrustworthy": true},
      "fuel": "Gasolio Oro Diesel", "standard": "B7", "class": "diesel", "self_service": true,
      "price": 1.597, "reported_at": "2025-05-14T07:23:23",
-     "straight_km": 1.31, "drive_km": 1.49, "drive_min": 2.0, "trip_cost": 64.21,
+     "straight_km": 1.31, "drive_km": 1.49, "drive_min": 2.0, "score": 0.897,
      "geometry": {"type": "Point", "coordinates": [13.238290697336197, 46.05218858798084]},
      "route": {"type": "LineString",
                "coordinates": [[13.2346, 46.0637], [13.232124, 46.063918], "...", [13.238291, 46.052189]]}},
     {"station_id": 61588, "brand": "Agip Eni", "station_name": "ENI 04220 - UDINE VIALE DUODO",
-     "price": 2.16, "straight_km": 0.86, "drive_km": 1.08, "drive_min": 1.6, "trip_cost": 86.73,
+     "price": 2.16, "straight_km": 0.86, "drive_km": 1.08, "drive_min": 1.6, "score": 0.532,
      "route": null, "...": "..."}
   ]
 }
