@@ -114,6 +114,9 @@ def test_health_dates_fuels(db: dict, client: Client) -> None:
     assert _get(client, "/api/health") == {"status": "ok", "latest_day": LAST}
     dates = _get(client, "/api/dates")
     assert (dates["count"], dates["first"], dates["last"]) == (7, "2015-03-25", LAST)
+    # the map's default day: asked again on every load, so a newly loaded day shows at once
+    assert client.get("/api/dates")["Cache-Control"] == "no-cache"
+    assert "max-age=300" in client.get("/api/fuels")["Cache-Control"]
     fuels = _get(client, "/api/fuels")
     assert {f["code"] for f in fuels["fuels"]} >= {"E5", "B7", "LPG", "CNG"}
     assert fuels["classes"] == ["diesel", "lpg", "natural_gas", "petrol"]
@@ -243,7 +246,9 @@ def test_map_page_files(client: Client) -> None:
 
     page = client.get("/").content.decode()
     for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', page):
-        assert client.get(path).status_code == 200, path
+        response = client.get(path)
+        assert response.status_code == 200, path
+        assert response["Cache-Control"] == "no-cache", path  # a new app.js is used at once
     # Django refuses a path out of the folder (SuspiciousFileOperation: 400 to the client)
     outside = Client(raise_request_exception=False)
     for path in ["/ui/../ui.py", "/ui/%2e%2e/ui.py", "/ui/../../fuelapi/settings.py", "/ui/missing.js"]:

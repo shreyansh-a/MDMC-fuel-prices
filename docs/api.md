@@ -45,7 +45,7 @@ The server publishes the API on `127.0.0.1:8000` only; see
 | Prices | numbers with 3 decimals, EUR per litre (EUR per kg for `CNG` and `LNG`; see `unit`) |
 | Coordinates | WGS 84 degrees; GeoJSON order `[longitude, latitude]` |
 | Booleans in parameters | `true`/`false` (also `1`/`0`, `yes`/`no`) |
-| Caching | responses carry `Cache-Control: public, max-age=300`; the data changes once a day |
+| Caching | responses carry `Cache-Control: public, max-age=300`; the data changes once a day. `/api/dates` is `no-cache`: the map takes its default day from it |
 | Authentication | none; the API only reads public open data |
 
 **Days with no data.** Only loaded days have prices: see `/api/dates`. In the

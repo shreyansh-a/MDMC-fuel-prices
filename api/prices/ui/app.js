@@ -2,7 +2,8 @@
  * and in a list sorted by price, with each station's details and price history.
  * Reads only the JSON API (docs/api.md). The state is kept in the URL fragment, e.g.
  *   /#date=2026-07-15&fuel=B7&service=self&at=45.6495,13.7768,5&station=46821
- * so that a view can be bookmarked or shared. No build step: plain JavaScript and Leaflet.
+ * so that a view can be bookmarked or shared; `date` is left out on the latest day, so a
+ * reload shows the newest day loaded. No build step: plain JavaScript and Leaflet.
  * Around a point, every new position (a click, the browser's location as it changes)
  * also asks /api/optimal for the best stations by price and driving distance, and the
  * route to the best one (or to the station selected) is drawn on the map. The address
@@ -21,9 +22,9 @@
   const SUGGEST_DELAY_MS = 300;      // pause in the typing before asking for suggestions
   const SUGGEST_MIN_CHARS = 3;
   const SUGGEST_LIMIT = 6;
+  const MAX_RADIUS_KM = 200;         // as MAX_RADIUS_KM of the API
+  const SERVICES = ["self", "attended", ""];
   const ROUTE_COLOUR = "#7b2cbf";    // apart from the price colours, blue to red
-  const PREFER_TEXT = {"0.8": "cheapest, even a bit farther", "0.5": "price and distance balanced",
-                       "0.2": "closest, even a bit dearer"};
   // colour scale, cheap to expensive; the same stops as .legend .bar in app.css
   const RAMP = [[44, 123, 182], [171, 217, 233], [255, 255, 191], [253, 174, 97], [215, 25, 28]];
   const SERIES_COLOURS = ["#1f5fa8", "#d7191c", "#2b8a3e", "#7b3fa0", "#e8590c", "#5c4033"];
@@ -131,26 +132,33 @@
 
   function busy(on) { document.body.classList.toggle("busy", on); }
 
+  const latestDay = () => state.days[state.days.length - 1] || null;
+
+  /** The label of a "Best station" choice (index.html), undefined for an unknown value. */
+  const preferText = (value) => [...$("prefer").options].find((o) => o.value === value)?.textContent;
+
   // ---------------------------------------------------------- URL fragment
 
   function readHash() {
     const p = new URLSearchParams(location.hash.slice(1));
     if (/^\d{4}-\d{2}-\d{2}$/.test(p.get("date") || "")) state.date = p.get("date");
     if (p.has("fuel")) state.fuel = p.get("fuel");
-    if (p.has("service")) state.service = p.get("service");
+    if (SERVICES.includes(p.get("service"))) state.service = p.get("service");
     state.reliable = p.get("reliable") === "1";
     state.suspect = p.get("suspect") === "1";
     const bbox = numbers(p.get("bbox"), 4);
-    const at = numbers(p.get("at"), 3);
+    let at = numbers(p.get("at"), 3);
+    if (at && !(Math.abs(at[0]) <= 90 && Math.abs(at[1]) <= 180 && at[2] > 0 && at[2] <= MAX_RADIUS_KM)) at = null;
     state.area = bbox ? {bbox} : at ? {at} : null;
     if (at) { state.mode = "point"; state.radius = at[2]; }
     state.station = Number(p.get("station")) || null;
-    if (PREFER_TEXT[p.get("prefer")]) state.prefer = Number(p.get("prefer"));
+    if (preferText(p.get("prefer"))) state.prefer = Number(p.get("prefer"));
   }
 
   function writeHash() {
     const p = new URLSearchParams();
-    if (state.date) p.set("date", state.date);
+    // the latest day is the default: left out, a reload or a bookmark shows the newest day
+    if (state.date && state.date !== latestDay()) p.set("date", state.date);
     p.set("fuel", state.fuel);
     p.set("service", state.service);
     if (state.reliable) p.set("reliable", "1");
@@ -212,6 +220,10 @@
   function updateDayButtons() {
     $("prev-day").disabled = !state.days.some((d) => d < state.date);
     $("next-day").disabled = !state.days.some((d) => d > state.date);
+    const latest = latestDay();
+    $("date-hint").textContent = state.date === latest
+      ? "Latest day loaded: MIMIT publishes each day's prices the next morning."
+      : `Latest day loaded: ${latest}.`;
   }
 
   function setDate(day) {
@@ -235,7 +247,12 @@
       input.addEventListener("change", () => { state.service = input.value; refresh(); });
     }
     $("reliable").addEventListener("change", () => { state.reliable = $("reliable").checked; search(); });
-    $("suspect").addEventListener("change", () => { state.suspect = $("suspect").checked; refresh(); });
+    // suspect prices are never ranked by /api/optimal: no new route search
+    $("suspect").addEventListener("change", () => {
+      state.suspect = $("suspect").checked;
+      search({routes: false});
+      if (state.station) showStation(state.station, false);
+    });
     for (const input of document.querySelectorAll("input[name=mode]")) {
       input.addEventListener("change", () => {
         state.mode = input.value;
@@ -530,7 +547,7 @@
       el("h2", {}, "Best by price and distance"),
       el("p", {class: "muted"}, optimal.count
         ? `${optimal.count} stations reachable by road within ${optimal.radius_km} km; ` +
-          `${PREFER_TEXT[String(optimal.price_weight)] || `price weight ${optimal.price_weight}`}.`
+          `${preferText(String(optimal.price_weight)) || `price weight ${optimal.price_weight}`}.`
         : `No station reachable by road within ${optimal.radius_km} km for this fuel.`),
     ];
     if (shown.length) {
@@ -577,15 +594,15 @@
 
   // ----------------------------------------------------------------- prices
 
-  async function search({fit = false} = {}) {
+  async function search({fit = false, routes = true} = {}) {
     const params = {date: state.date, fuel: state.fuel, service: state.service,
                     reliable: state.reliable ? "true" : "", suspect: state.suspect ? "true" : ""};
     if (state.area && state.area.bbox) params.bbox = state.area.bbox.join(",");
     if (state.area && state.area.at) [params.lat, params.lon, params.radius_km] = state.area.at;
     const seq = ++pricesSeq;
     writeHash();
-    if (state.area && state.area.at) findOptimal();
-    else clearOptimal();
+    if (!(state.area && state.area.at)) clearOptimal();
+    else if (routes) findOptimal();
     busy(true);
     try {
       const result = await getJSON("prices", params);

@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from django.conf import settings
 from django.http import HttpRequest, HttpResponse
 from django.views.decorators.http import require_safe
+from django.views.static import serve
 
 UI_DIR = Path(__file__).resolve().parent / "ui"
 
@@ -48,5 +49,14 @@ def index(request: HttpRequest) -> HttpResponse:
         "base-uri 'none'",
         "form-action 'none'",
     ])
+    response["Cache-Control"] = "no-cache"
+    return response
+
+
+@require_safe
+def static(request: HttpRequest, path: str) -> HttpResponse:
+    """A file of the page (app.js, app.css, Leaflet). The browser checks it is still current
+    on every load (a cheap 304 Not Modified), so a new version is used at once."""
+    response = serve(request, path, document_root=UI_DIR)
     response["Cache-Control"] = "no-cache"
     return response

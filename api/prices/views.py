@@ -49,8 +49,14 @@ class NotFound(LookupError):
         self.extra = extra
 
 
-def api(view: Callable) -> Callable:
-    """GET only; errors as JSON: 400 bad parameter, 404 not found, 503 database down."""
+def api(view: Callable | None = None, *, max_age: int = CACHE_SECONDS) -> Callable:
+    """GET only; errors as JSON: 400 bad parameter, 404 not found, 503 database down.
+
+    Successful answers may be cached `max_age` seconds; 0 makes the browser ask again
+    every time (`@api(max_age=0)`), for answers that change when a new day is loaded.
+    """
+    if view is None:
+        return functools.partial(api, max_age=max_age)
 
     @require_GET
     @functools.wraps(view)
@@ -66,7 +72,10 @@ def api(view: Callable) -> Callable:
             return JsonResponse({"error": "database unavailable"}, status=503)
         except (routing.RoadMapUnavailable, geocode.GeocoderUnavailable) as e:
             return JsonResponse({"error": str(e)}, status=503)
-        patch_cache_control(response, public=True, max_age=CACHE_SECONDS)
+        if max_age:
+            patch_cache_control(response, public=True, max_age=max_age)
+        else:
+            patch_cache_control(response, no_cache=True)
         return response
 
     return wrapper
@@ -158,12 +167,17 @@ def _area(request: HttpRequest) -> queries.Box | queries.Circle | None:
     return queries.Circle(lat, lon, radius)
 
 
-def _loaded_day(request: HttpRequest) -> dt.date:
-    """`date`, which must be loaded; default the latest day."""
+def _latest_day() -> dt.date:
+    """The latest day loaded; 404 while the database is empty."""
     latest = queries.latest_day()
     if latest is None:
         raise NotFound("the database has no prices yet")
-    day = _date(request, "date", latest)
+    return latest
+
+
+def _loaded_day(request: HttpRequest) -> dt.date:
+    """`date`, which must be loaded; default the latest day."""
+    day = _date(request, "date") or _latest_day()
     if not DailyDetail.objects.filter(extraction_date=day).exists():
         before = DailyDetail.objects.filter(extraction_date__lt=day).order_by("-extraction_date").first()
         after = DailyDetail.objects.filter(extraction_date__gt=day).order_by("extraction_date").first()
@@ -185,9 +199,9 @@ def health(request: HttpRequest) -> JsonResponse:
     return JsonResponse({"status": "ok", "latest_day": latest and latest.isoformat()})
 
 
-@api
+@api(max_age=0)
 def dates(request: HttpRequest) -> dict:
-    """Every loaded day, in order."""
+    """Every loaded day, in order. Not cached: the map takes its default day from `last`."""
     days = [d.isoformat() for d in DailyDetail.objects.values_list("extraction_date", flat=True)]
     return {"count": len(days), "first": days[0] if days else None, "last": days[-1] if days else None,
             "days": days}
@@ -331,7 +345,7 @@ def station(request: HttpRequest, station_id: int) -> dict:
     row = Station.objects.filter(station_id=station_id).first()
     if row is None:
         raise NotFound(f"no station {station_id}")
-    day = _date(request, "date") or queries.latest_day()
+    day = _date(request, "date") or _latest_day()
     versions = StationVersion.objects.filter(station_id=station_id)
     version = (versions.filter(valid_from__lte=day).exclude(valid_to__lte=day).first()
                or versions.order_by("valid_from").first())
@@ -352,7 +366,7 @@ def station_prices(request: HttpRequest, station_id: int) -> dict:
     """A station's prices from `from` to `to` (default: the 90 days up to the latest day)."""
     if not Station.objects.filter(station_id=station_id).exists():
         raise NotFound(f"no station {station_id}")
-    end = _date(request, "to") or queries.latest_day()
+    end = _date(request, "to") or _latest_day()
     start = _date(request, "from", end - dt.timedelta(days=DEFAULT_HISTORY_DAYS - 1))
     if start > end:
         raise BadRequest("from is after to")
