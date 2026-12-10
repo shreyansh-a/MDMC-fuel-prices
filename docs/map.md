@@ -12,7 +12,7 @@ On the server it is served by the `api` service at **http://127.0.0.1:8000/**
 
 | Control | |
 |---|---|
-| **Day** | any loaded day; ‹ and › jump to the previous or next day with prices, skipping the gaps. A day that is not loaded shows the nearest loaded days |
+| **Day** | a calendar that highlights the days with prices (today included: it shows the latest prices until today's are published); ‹ and › jump to the previous or next day with prices, skipping the gaps. A day that is not loaded shows the nearest loaded days |
 | **Fuel** | a fuel standard (E5, B7, XTL, LPG, CNG, LNG) or a class (petrol, diesel, LPG, natural gas), as `fuel` in [`/api/prices`](api.md#get-apiprices) |
 | **Service** | self-service, attended or both |
 | **Address** | type where you are: places are suggested as you type (arrows and Enter, or a click, to choose); Enter without a suggestion searches the address. The search then runs around it, as **Around a point** ([`/api/geocode`](api.md#get-apigeocode)) |

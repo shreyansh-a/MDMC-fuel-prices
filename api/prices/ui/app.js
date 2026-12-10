@@ -49,6 +49,7 @@
   let data = null, rows = [], scale = null;
   let optimal = null, routeStation = null, watchId = null;
   let pricesSeq = 0, stationSeq = 0, optimalSeq = 0;
+  let calendarMonth = null;  // "YYYY-MM" shown by the calendar
   let suggestions = [], activeSuggestion = -1, suggestTimer = null, suggestSeq = 0;
 
   // ------------------------------------------------------------------ helpers
@@ -194,10 +195,6 @@
     if (!known.includes(state.fuel)) state.fuel = known.includes("E5") ? "E5" : known[0];
     fuel.value = state.fuel;
 
-    const date = $("date");
-    date.min = state.days[0];
-    date.max = state.days[state.days.length - 1];
-    date.value = state.date;
     document.querySelector(`input[name=service][value="${CSS.escape(state.service)}"]`).checked = true;
     document.querySelector(`input[name=mode][value="${state.mode}"]`).checked = true;
     $("radius").value = String(state.radius);
@@ -222,6 +219,7 @@
   }
 
   function updateDayButtons() {
+    $("date").textContent = longDay(state.date);
     $("prev-day").disabled = !state.days.some((d) => d < state.date);
     $("next-day").disabled = !state.days.some((d) => d > state.date);
     const latest = latestDay();
@@ -234,7 +232,6 @@
   function setDate(day) {
     if (!day) return;
     state.date = day;
-    $("date").value = day;
     updateDayButtons();
     search();
     if (state.station) showStation(state.station, false);
@@ -242,8 +239,13 @@
 
   function bindForm() {
     $("filters").addEventListener("submit", (e) => e.preventDefault());
-    $("date").addEventListener("change", () => {
-      if ($("date").value) setDate($("date").value);
+    $("date").addEventListener("click", () => ($("calendar").hidden ? openCalendar() : closeCalendar()));
+    $("calendar").addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { closeCalendar(); $("date").focus(); }
+    });
+    // pointerdown: the target is still in the page (a month change replaces the calendar's buttons)
+    document.addEventListener("pointerdown", (e) => {
+      if (!$("calendar").hidden && !e.target.closest("#calendar, #date")) closeCalendar();
     });
     $("prev-day").addEventListener("click", () => setDate(state.days.filter((d) => d < state.date).pop()));
     $("next-day").addEventListener("click", () => setDate(state.days.find((d) => d > state.date)));
@@ -281,6 +283,58 @@
       writeHash();
       if (state.area && state.area.at) findOptimal();
     });
+  }
+
+  // --------------------------------------------------------------- calendar
+
+  const longDay = (day) => new Date(day + "T00:00:00Z").toLocaleDateString(
+    "en-GB", {weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC"});
+
+  function openCalendar() {
+    calendarMonth = state.date.slice(0, 7);
+    renderCalendar();
+    $("calendar").hidden = false;
+    $("date").setAttribute("aria-expanded", "true");
+    $("calendar").querySelector(".selected, .grid button:not(:disabled)").focus();
+  }
+
+  function closeCalendar() {
+    $("calendar").hidden = true;
+    $("date").setAttribute("aria-expanded", "false");
+  }
+
+  /** A month, Monday first: days with prices highlighted, the others plain (they offer the
+   * nearest days with prices), days after today disabled. */
+  function renderCalendar() {
+    const [y, m] = calendarMonth.split("-").map(Number);
+    const today = romeToday();
+    const available = new Set(state.days);
+    const month = (n) => new Date(Date.UTC(y, m - 1 + n, 1)).toISOString().slice(0, 7);
+    const show = (n) => { calendarMonth = month(n); renderCalendar(); };
+    const offset = (new Date(Date.UTC(y, m - 1, 1)).getUTCDay() + 6) % 7;
+    const length = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const cells = Array.from({length: offset}, () => el("span"));
+    for (let i = 1; i <= length; i++) {
+      const day = `${calendarMonth}-${String(i).padStart(2, "0")}`;
+      const classes = [available.has(day) && "has-data", day === today && "today", day === state.date && "selected"];
+      cells.push(el("button", {
+        type: "button", class: classes.filter(Boolean).join(" ") || null, disabled: day > today,
+        "aria-label": `${longDay(day)}${available.has(day) ? ", prices available" : ""}`,
+        onclick: () => { closeCalendar(); setDate(day); },
+      }, String(i)));
+    }
+    const title = new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString(
+      "en-GB", {month: "long", year: "numeric", timeZone: "UTC"});
+    $("calendar").replaceChildren(
+      el("div", {class: "head"},
+        el("button", {type: "button", "aria-label": "Previous month",
+                      disabled: calendarMonth <= state.days[0].slice(0, 7), onclick: () => show(-1)}, "‹"),
+        el("span", {}, title),
+        el("button", {type: "button", "aria-label": "Next month",
+                      disabled: calendarMonth >= today.slice(0, 7), onclick: () => show(1)}, "›")),
+      el("div", {class: "grid"}, ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].map((d) => el("span", {class: "dow"}, d)),
+         cells),
+      el("p", {class: "hint"}, el("span", {class: "has-data-key"}), " days with prices"));
   }
 
   /** Filters that change the prices shown: the list, the map and the station's chart. */

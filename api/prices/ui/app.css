@@ -47,9 +47,22 @@ a { color: var(--accent); }
 .field { margin: 0 0 12px; padding: 0; border: 0; }
 .field > label, legend { display: block; font-weight: 600; margin-bottom: 4px; padding: 0; }
 .row { display: flex; gap: 6px; align-items: center; }
-.row input[type="date"] { flex: 1; }
+#date-row { position: relative; }
+#date { flex: 1; text-align: left; background: var(--bg); }
+#calendar {
+  position: absolute; z-index: 1000; top: 100%; left: 0; right: 0; margin-top: 4px; padding: 8px;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 16px rgba(0, 0, 0, .15);
+}
+#calendar .head { display: flex; justify-content: space-between; align-items: center; font-weight: 600; margin-bottom: 6px; }
+#calendar .grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; text-align: center; }
+#calendar .dow { font-size: 11px; color: var(--muted); }
+#calendar .grid button { padding: 5px 0; border-color: transparent; background: none; }
+#calendar .grid button.has-data, .has-data-key { background: #dbe8f7; font-weight: 600; }
+#calendar .grid button.today { border-color: var(--accent); }
+#calendar .grid button.selected { background: var(--accent); color: #fff; }
+.has-data-key { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -2px; }
 input, select, button { font: inherit; }
-input[type="date"], select {
+select {
   padding: 5px 6px;
   border: 1px solid var(--line);
   border-radius: 6px;
