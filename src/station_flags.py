@@ -42,8 +42,8 @@ quarter: the share of flagged stations still flagged (persistence), and the
 share of the later flags that were already raised (coverage).
 
 Location: the last column, `location_flag`, says whether the station's
-registered coordinates look right (confirmed, likely ok, check, likely wrong,
-corrected by hand, verified by hand). It is read from the file written by
+registered coordinates look right (confirmed, likely ok, check, likely wrong),
+with nothing corrected by hand. It is read from the file written by
 `python src/location_audit.py --for-quarter YYYYQN` (OpenStreetMap and
 registry checks, which need web requests, so they are run separately), and is
 "not checked" without it. It does not change `flag` or `untrustworthy`.
@@ -242,10 +242,9 @@ def add_location_flags(
 
     Read from data/flags/station_locations-YYYYQN-<PROV_...>.csv, written by
     `python src/location_audit.py --for-quarter YYYYQN` (which checks the
-    coordinates against OpenStreetMap, the town at the point, the quarter's
-    registry records and the hand-checked corrections in
-    docs/station_corrections.csv). Values: confirmed, likely ok, check, likely
-    wrong, corrected by hand, verified by hand; "not checked" when the file or
+    coordinates against OpenStreetMap, the town at the point and the quarter's
+    registry records; nothing is corrected by hand). Values: confirmed, likely
+    ok, check, likely wrong; "not checked" when the file or
     the station is missing. Independent of `flag` and `untrustworthy`: a
     station with wrong coordinates can still publish trustworthy prices.
     """

@@ -142,8 +142,9 @@ quarter: the coordinates alone (missing, swapped, outside FVG, the same point
 as another station), the quarter's registry records (coordinates that moved, a
 former station ID at the same address), OpenStreetMap (the station mapped
 under its MIMIT ID, a station of the same brand at the point) and the town at
-the point. Hand-checked corrections in
-[`station_corrections.csv`](station_corrections.csv) are applied first.
+the point. Nothing is corrected by hand: a station whose point is likely
+wrong stays `likely wrong`, with the reasons (e.g. "point is in Udine, not
+Pordenone") in `location_reasons`.
 
 | `location_flag` | Meaning |
 |---|---|
@@ -151,7 +152,6 @@ the point. Hand-checked corrections in
 | likely ok | a station of the same brand is mapped within 150 m, in the registered town |
 | check | not enough evidence either way (e.g. not on OpenStreetMap) |
 | likely wrong | strong evidence the point is wrong (another town, the station mapped far away, ...) |
-| corrected by hand / verified by hand | checked by hand, in `station_corrections.csv` |
 | not checked | no location file for the quarter, or the station is not in it |
 
 It is **independent of `flag` and `untrustworthy`**: a station with wrong
