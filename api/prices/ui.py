@@ -3,11 +3,14 @@
 The page is static apart from the map tiles' URL and credit (settings
 UI_TILE_URL, UI_TILE_ATTRIBUTION); its script reads the JSON API. The
 Content-Security-Policy lets it load only its own files, the API and the tiles.
+Its links to app.js and app.css carry a hash of their content (?v=), so a browser
+fetches a new version at once instead of running the copy in its cache.
 """
 
 from __future__ import annotations
 
 import functools
+import hashlib
 import html
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -15,7 +18,6 @@ from urllib.parse import urlsplit
 from django.conf import settings
 from django.http import HttpRequest, HttpResponse
 from django.views.decorators.http import require_safe
-from django.views.static import serve
 
 UI_DIR = Path(__file__).resolve().parent / "ui"
 
@@ -31,8 +33,10 @@ def tile_origin(url: str) -> str:
 @functools.cache
 def _page(tile_url: str, attribution: str) -> str:
     template = (UI_DIR / "index.html").read_text(encoding="utf-8")
+    version = hashlib.sha256((UI_DIR / "app.js").read_bytes() + (UI_DIR / "app.css").read_bytes()).hexdigest()
     return (template.replace("{tile_url}", html.escape(tile_url))
-            .replace("{tile_attribution}", html.escape(attribution)))
+            .replace("{tile_attribution}", html.escape(attribution))
+            .replace("{version}", version[:12]))
 
 
 @require_safe
@@ -52,11 +56,3 @@ def index(request: HttpRequest) -> HttpResponse:
     response["Cache-Control"] = "no-cache"
     return response
 
-
-@require_safe
-def static(request: HttpRequest, path: str) -> HttpResponse:
-    """A file of the page (app.js, app.css, Leaflet). The browser checks it is still current
-    on every load (a cheap 304 Not Modified), so a new version is used at once."""
-    response = serve(request, path, document_root=UI_DIR)
-    response["Cache-Control"] = "no-cache"
-    return response

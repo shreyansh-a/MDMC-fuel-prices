@@ -246,9 +246,10 @@ def test_map_page_files(client: Client) -> None:
 
     page = client.get("/").content.decode()
     for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', page):
-        response = client.get(path)
-        assert response.status_code == 200, path
-        assert response["Cache-Control"] == "no-cache", path  # a new app.js is used at once
+        assert client.get(path).status_code == 200, path
+    # a new app.js or app.css gets a new link, so no browser runs a stale copy from its cache
+    assert re.search(r'src="/ui/app\.js\?v=[0-9a-f]{12}"', page)
+    assert re.search(r'href="/ui/app\.css\?v=[0-9a-f]{12}"', page)
     # Django refuses a path out of the folder (SuspiciousFileOperation: 400 to the client)
     outside = Client(raise_request_exception=False)
     for path in ["/ui/../ui.py", "/ui/%2e%2e/ui.py", "/ui/../../fuelapi/settings.py", "/ui/missing.js"]:
