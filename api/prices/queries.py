@@ -4,7 +4,8 @@ Every query reads the schema set as the connection's search_path (settings.SCHEM
 inside a read-only transaction. Station details are those valid on the day
 (station_day.station_version_id); the rating is the station performance linked to
 the day (daily_detail.performance_run_id, normally the previous quarter), with
-"absent" for a station the run did not rate, as in the view fuel_price_flat.
+"absent" for a station the run did not rate, as in the view fuel_price_flat,
+and its location check (station_performance.location_flag, empty if not checked).
 """
 
 from __future__ import annotations
@@ -20,10 +21,14 @@ from django.db import connection
 PRICE_RANGE = (0.40, 5.00)  # EUR, as build_fuel_db.PRICE_RANGE (checked by tests/test_api.py)
 EARTH_RADIUS_KM = 6371.0088
 STATION_FIELDS = ["station_name", "brand", "operator", "station_type", "address", "municipality", "province"]
+# location_flag values saying the stored point is wrong (docs/station_flags.md#location-flag): the
+# optimal station leaves these stations out, as their distance and route would be wrong too
+LOCATION_WRONG = ("likely wrong", "corrected by hand")
 
 _RATING = """
     CASE WHEN pr.performance_run_id IS NULL THEN NULL ELSE coalesce(sp.flag, 'absent') END AS flag,
-    coalesce(sp.untrustworthy, 0) = 1 AS untrustworthy, pr.quarter AS rating_quarter"""
+    coalesce(sp.untrustworthy, 0) = 1 AS untrustworthy, pr.quarter AS rating_quarter,
+    sp.location_flag"""
 _RATING_JOINS = """
     JOIN daily_detail dd ON dd.extraction_date = fp.extraction_date
     LEFT JOIN performance_run pr ON pr.performance_run_id = dd.performance_run_id
@@ -150,7 +155,7 @@ def station_day(station_id: int, day: dt.date) -> dict:
     if prices and prices[0]["station_flag"] is not None:
         first = prices[0]
         rating = {"flag": first["station_flag"], "untrustworthy": bool(first["station_untrustworthy"]),
-                  "quarter": first["station_flags_quarter"]}
+                  "quarter": first["station_flags_quarter"], **station_location(station_id, day)}
     return {
         "rating": rating,
         "prices": [{"fuel": p["fuel_name"], "standard": p["fuel_standard_name"], "class": p["fuel_class"],
@@ -158,6 +163,19 @@ def station_day(station_id: int, day: dt.date) -> dict:
                     "reported_at": p["price_reported_at"] or None,
                     "qc_flags": p["qc_flags"].split(",") if p["qc_flags"] else []} for p in prices],
     }
+
+
+def station_location(station_id: int, day: dt.date) -> dict:
+    """The location check of the run linked to `day`: location (location_flag) and
+    location_reasons, both None when the station was not checked."""
+    rows = _rows("""
+        SELECT sp.location_flag, sp.location_reasons
+        FROM daily_detail dd
+        JOIN station_performance sp
+            ON sp.performance_run_id = dd.performance_run_id AND sp.station_id = %s
+        WHERE dd.extraction_date = %s""", [station_id, day])
+    first = rows[0] if rows else {}
+    return {"location": first.get("location_flag"), "location_reasons": first.get("location_reasons")}
 
 
 def station_history(station_id: int, start: dt.date, end: dt.date, standards: list[str] | None = None,

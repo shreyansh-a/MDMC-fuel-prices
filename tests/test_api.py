@@ -130,8 +130,8 @@ def test_prices_of_a_day(db: dict, client: Client) -> None:
     lon, lat = feature["geometry"]["coordinates"]
     assert 12 < lon < 14.5 and 45.5 < lat < 47
     by_id = {f["id"]: f["properties"] for f in data["features"]}
-    assert by_id[db["bad"]]["rating"] == {"flag": "not updated", "untrustworthy": True}
-    assert by_id[db["good"]]["rating"] == {"flag": "fine", "untrustworthy": False}
+    assert by_id[db["bad"]]["rating"] == {"flag": "not updated", "untrustworthy": True, "location": None}
+    assert by_id[db["good"]]["rating"] == {"flag": "fine", "untrustworthy": False, "location": None}
     other = next(i for i in by_id if i not in (db["bad"], db["good"]))
     assert by_id[other]["rating"]["flag"] == "absent"
     e5 = data["stats"]["by_fuel"]["E5"]
@@ -188,7 +188,8 @@ def test_missing_day_and_method(db: dict, client: Client) -> None:
 def test_station(db: dict, client: Client) -> None:
     data = _get(client, f"/api/stations/{db['bad']}", date=LAST)
     assert data["details"]["latitude"] is not None and data["details"]["valid_from"] <= LAST
-    assert data["rating"] == {"flag": "not updated", "untrustworthy": True, "quarter": "2014Q4"}
+    assert data["rating"] == {"flag": "not updated", "untrustworthy": True, "quarter": "2014Q4",
+                              "location": None, "location_reasons": None}
     assert data["prices"] and all(isinstance(p["qc_flags"], list) for p in data["prices"])
     assert data["first_seen"] == "2015-03-25"
     _get(client, "/api/stations/999999999", 404)
@@ -322,6 +323,48 @@ def test_optimal_leaves_out_the_placeholder(db: dict, client: Client, road_grid:
     lat, lon = road_grid
     data = _get(client, "/api/optimal", lat=lat, lon=lon, radius_km=25)
     assert all(s["price"] < 9 for s in data["stations"])
+
+
+def test_location_check(db: dict, client: Client, road_grid: tuple[float, float]) -> None:
+    """A station whose location is likely wrong is marked in /api/prices and /api/stations
+    and left out of /api/optimal."""
+    lat, lon = road_grid
+    query = {"lat": lat + 0.01, "lon": lon, "radius_km": 5, "fuel": "diesel", "service": "self"}
+    before = _get(client, "/api/optimal", **query)
+    assert before["location_left_out"] == 0
+    best = before["best"]
+    conn = db["conn"]
+    run = conn.execute("SELECT performance_run_id FROM daily_detail WHERE extraction_date = %s",
+                       (LAST,)).fetchone()[0]
+    rated = conn.execute("SELECT 1 FROM station_performance WHERE performance_run_id = %s AND station_id = %s",
+                         (run, best)).fetchone()
+    if rated:
+        conn.execute("UPDATE station_performance SET location_flag = 'likely wrong', location_reasons = %s "
+                     "WHERE performance_run_id = %s AND station_id = %s", ("point is in Udine", run, best))
+    else:
+        conn.execute("INSERT INTO station_performance VALUES (%s, %s, 'fine', 0, 0, 90, 0, 0, 1, "
+                     "'likely wrong', %s)", (run, best, "point is in Udine"))
+    try:
+        after = _get(client, "/api/optimal", **query)
+        assert after["location_left_out"] == 1
+        assert best not in {s["station_id"] for s in after["stations"]}
+        assert after["count"] == before["count"] - 1
+        assert all(s["rating"] is None or s["rating"]["location"] is None for s in after["stations"])
+        near = _get(client, "/api/prices", **query)
+        rating = next(f for f in near["features"] if f["id"] == best)["properties"]["rating"]
+        assert rating["location"] == "likely wrong"
+        station = _get(client, f"/api/stations/{best}", date=LAST)
+        assert station["rating"]["location"] == "likely wrong"
+        assert station["rating"]["location_reasons"] == "point is in Udine"
+        other = _get(client, f"/api/stations/{db['good']}", date=LAST)
+        assert other["rating"]["location"] is None and other["rating"]["location_reasons"] is None
+    finally:
+        if rated:
+            conn.execute("UPDATE station_performance SET location_flag = NULL, location_reasons = NULL "
+                         "WHERE performance_run_id = %s AND station_id = %s", (run, best))
+        else:
+            conn.execute("DELETE FROM station_performance WHERE performance_run_id = %s AND station_id = %s",
+                         (run, best))
 
 
 @pytest.mark.parametrize("params", [

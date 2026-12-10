@@ -35,6 +35,20 @@
     "too few days": "not rated: too few days with prices",
     "absent": "not rated: no prices in that quarter",
   };
+  // location check of the registered point (docs/station_flags.md#location-flag); the two
+  // "wrong" values are left out of the best stations by the API (queries.LOCATION_WRONG)
+  const LOCATION_WRONG = new Set(["likely wrong", "corrected by hand"]);
+  const LOCATION_TEXT = {
+    "confirmed": "location confirmed on OpenStreetMap",
+    "likely ok": "location likely right: a station of the same brand is mapped there",
+    "check": "location not confirmed: check it on a map",
+    "likely wrong": "the location on the map is likely wrong, so its distance and route may be too; " +
+                    "left out of the best stations",
+    "corrected by hand": "the location on the map is wrong (the right one is in our corrections list); " +
+                         "left out of the best stations",
+    "verified by hand": "location checked by hand",
+  };
+  const PLACE_MARK = " 📍?";         // after the name of a station whose location is likely wrong
 
   const $ = (id) => document.getElementById(id);
   const state = {
@@ -533,6 +547,11 @@
           `${PREFER_TEXT[String(optimal.price_weight)] || `price weight ${optimal.price_weight}`}.`
         : `No station reachable by road within ${optimal.radius_km} km for this fuel.`),
     ];
+    if (optimal.location_left_out) {
+      const n = optimal.location_left_out;
+      parts.push(el("p", {class: "muted"}, `${n} station${n === 1 ? "" : "s"} left out: ` +
+        `${n === 1 ? "its location" : "their location"} on the map is likely wrong (${PLACE_MARK.trim()}).`));
+    }
     if (shown.length) {
       parts.push(el("ol", {class: "optimal-list"}, shown.map((s, i) => el("li",
         {"data-id": s.station_id, class: s.station_id === routeStation ? "selected" : null},
@@ -634,6 +653,11 @@
     return {lo, hi, colour};
   }
 
+  /** PLACE_MARK if the station's registered location is likely wrong, else "". */
+  function placeMark(rating) {
+    return rating && LOCATION_WRONG.has(rating.location) ? PLACE_MARK : "";
+  }
+
   function render(fit) {
     markers.clearLayers();
     rows = data.features.map((feature) => ({feature, price: stationPrice(feature)}));
@@ -651,7 +675,7 @@
         fillOpacity: untrustworthy ? 0.55 : 0.9,
         bubblingMouseEvents: false,
       });
-      row.marker.bindTooltip(el("span", {}, `${formatPrice(row.price)} · ${stationTitle(p)}`));
+      row.marker.bindTooltip(el("span", {}, `${formatPrice(row.price)} · ${stationTitle(p)}${placeMark(p.rating)}`));
       row.marker.on("click", () => showStation(p.station_id, false));
       row.marker.addTo(markers);
     }
@@ -685,7 +709,9 @@
            el("span", {}, `≤ ${formatPrice(scale.lo)}`), el("span", {}, formatPrice((scale.lo + scale.hi) / 2)),
            el("span", {}, `≥ ${formatPrice(scale.hi)} ${unit}`)),
         el("div", {class: "key"}, "Colour: the station's lowest price. ", el("span", {class: "dashed-dot"}),
-           ` rated untrustworthy${data.rating_quarter ? ` in ${data.rating_quarter}` : ""}.`)));
+           ` rated untrustworthy${data.rating_quarter ? ` in ${data.rating_quarter}` : ""}.`),
+        data.features.some((f) => placeMark(f.properties.rating))
+          ? el("div", {class: "key"}, `${PLACE_MARK.trim()} location on the map likely wrong.`) : null));
     }
     if (!s.stations) parts.push(el("p", {}, "No station matches. Try another area, fuel or day."));
     $("summary").replaceChildren(...parts);
@@ -705,7 +731,7 @@
       return el("li", {"data-id": p.station_id, class: p.station_id === state.station ? "selected" : null},
         el("button", {type: "button", onclick: () => showStation(p.station_id, true)},
           el("span", {class: "price"}, swatch, formatPrice(row.price)),
-          el("span", {}, stationTitle(p), p.rating && p.rating.untrustworthy ? " ⚠" : ""),
+          el("span", {}, stationTitle(p), p.rating && p.rating.untrustworthy ? " ⚠" : "", placeMark(p.rating)),
           el("span", {class: "sub"}, where,
              p.distance_km != null ? ` · ${p.distance_km.toFixed(1)} km` : "")));
     }));
@@ -774,6 +800,15 @@
       ratingNode = el("div", {class: rating.untrustworthy ? "rating bad" : "rating"},
         `${rating.untrustworthy ? "⚠ " : ""}${rating.quarter}: ${RATING_TEXT[rating.flag] || rating.flag}.`);
     }
+    let locationNode = null;
+    if (rating && rating.location) {
+      const wrong = LOCATION_WRONG.has(rating.location);
+      const text = LOCATION_TEXT[rating.location] || rating.location;
+      locationNode = el("div", {class: wrong ? "rating bad" : "rating"},
+        `${wrong ? PLACE_MARK.trim() + " " : ""}${rating.quarter}: ${text}.`,
+        rating.location_reasons && rating.location !== "confirmed"
+          ? el("span", {}, ` Why: ${rating.location_reasons}.`) : null);
+    }
     $("station").replaceChildren(
       stationHead(stationTitle({...d, station_id: st.station_id})),
       el("dl", {},
@@ -784,6 +819,7 @@
         item("Station id", String(st.station_id)),
         item("Seen", st.first_seen && `${st.first_seen} to ${st.last_seen}`)),
       ratingNode,
+      locationNode,
       el("h3", {}, `Prices on ${st.date}`),
       pricesTable(st),
       el("h3", {}, `Last ${HISTORY_DAYS} days`),

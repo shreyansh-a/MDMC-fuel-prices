@@ -28,7 +28,8 @@ fuel and service chosen: blue is cheap, red expensive. The scale runs from the
 5th to the 95th percentile of the stations shown, so a few extreme prices do
 not flatten it; the legend gives its ends. A **dashed outline** marks a station
 rated untrustworthy in the quarter before ([ratings](api.md#ratings-and-quality-flags)).
-Grey dots have only suspect prices.
+Grey dots have only suspect prices. A **📍?** after a name marks a station whose
+location on the map is likely wrong ([station locations](#station-locations)).
 
 **The list** shows the 100 cheapest stations of the search; click one to see it.
 
@@ -46,19 +47,38 @@ is the start. Click one of the five (in the box or on the map) to see its route
 highlighted instead; its details open below. Closing the station goes back to
 the best route. Routes are found within 25 km: with a larger radius the box
 asks for a smaller one. A ⚠ marks a station rated untrustworthy: tick
-**Only reliable stations** to leave them out.
+**Only reliable stations** to leave them out. Stations whose location is
+likely wrong are always left out, and the box says how many.
 
 **A station** shows:
 
 - its details valid on the day (address, operator, type, name, MIMIT id) and
   the first and last day it had prices;
 - its rating, with the reason when untrustworthy;
+- its location check, with the reason ([station locations](#station-locations));
 - every price of the day, all fuels, with when it was reported: in red when
   older than 7 days, and with its [quality flags](fuel_prices_relational_metadata_english_only.md#qc_flag);
   the rows of the fuel and service chosen are in bold;
 - a chart of the last 90 days for the fuel and service chosen, one line per
   fuel name and service (a station can sell several E5 products); a line breaks
   on days without data, and the dashed line marks the day shown.
+
+### Station locations
+
+Some stations are registered at the wrong point: the Q8 of Via Aquileia in
+Pordenone, for example, sits in Udine on the map. Each quarter the registered
+coordinates are checked against OpenStreetMap and the registry
+([station_flags.md](station_flags.md#location-flag)), and the map shows the result:
+
+| Location check | On the map | Best by price and distance |
+|---|---|---|
+| likely wrong, corrected by hand | **📍?** after the name; red note in the station's details, with the reason | left out: its distance and route would be wrong |
+| check | a note in the station's details | kept |
+| confirmed, likely ok, verified by hand, not checked | nothing | kept |
+
+The dot stays where the station is registered: for the stations corrected by
+hand, the right point is in `docs/station_corrections.csv` but is not applied to
+the database yet.
 
 **Links.** The address bar keeps the search, so a view can be bookmarked or
 sent:

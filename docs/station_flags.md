@@ -159,6 +159,13 @@ coordinates can still publish trustworthy prices, and the other way round.
 The daily pipeline (`src/daily_pipeline.py`) does not carry it into the daily
 table yet.
 
+The relational database stores it in `station_performance.location_flag` and
+`location_reasons`, read straight from the `station_locations-YYYYQN` file
+(`src/build_relational_db.py`, `src/daily_relational_db.py`; filled whenever the
+file appears, even after the quarter's run was stored). The map shows it and the
+optimal station leaves out the stations whose point is known to be wrong
+([`map.md`](map.md#station-locations)).
+
 ## Limitations
 
 - Files before 2026-02-10 use `;` as delimiter and are skipped by

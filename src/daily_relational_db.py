@@ -165,6 +165,8 @@ def update_day(
     rdb = open_db(db, schema or schema_name(provinces), cfg.scope)
     try:
         run = run_for_day(rdb, day, provinces, data_dir, flags_dir, refresh_flags)
+        if run is not None:  # the location check may have been written after the run was stored
+            rdb.link_locations(run, provinces, flags_dir)
         rows = rdb.load_day(table, run)
         stations = table["station_id"].nunique()
         log.info("%s: %d rows, %d stations loaded (performance run %s)", day, rows, stations, run)

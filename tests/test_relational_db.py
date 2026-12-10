@@ -5,6 +5,8 @@
 - every qc flag, stored or derived, comes back in the flat table's order;
 - station versions: changes, days loaded out of order, reloaded days;
 - days are linked to the previous quarter's station performance;
+- the location check of a run (location_flag, location_reasons) is read from the
+  station_locations file, and an older schema gets its columns when opened;
 - the catch-up loads an archived quarter once, keeps the days the archive
   lacks, and relinks the following quarter's days to the new rating.
 
@@ -225,6 +227,44 @@ def _run_flags(stations: list[int]) -> pd.DataFrame:
     return pd.DataFrame({"days": 90, "not_updated_share": 0.0, "implausible_share": 0.0,
                          "median_age_days": 1.0, "flag": "fine", "untrustworthy": False,
                          "held_by_band": False}, index=pd.Index(stations, name="idimpianto"))
+
+
+def test_link_locations(rdb: brd.RelationalDB, tmp_path: Path) -> None:
+    """The location check of a run's quarter fills location_flag and location_reasons, once,
+    from the file of src/location_audit.py; "not checked" and unknown stations are skipped."""
+    run = rdb.add_run("2026Q3", _run_flags([1, 2, 3]), "table")
+    assert rdb.link_locations(run, FVG, tmp_path) == 0  # no file yet
+    pd.DataFrame({"idimpianto": [1, 2, 3, 99],
+                  "location_flag": ["likely wrong", "confirmed", "not checked", "check"],
+                  "location_reasons": ["point is in Udine, not Pordenone", "on the map under its ID (12 m)", "",
+                                       "no station mapped nearby"],
+                  "quarter": "2026Q3"}).to_csv(brd.locations_path("2026Q3", FVG, tmp_path), index=False)
+    assert rdb.link_locations(run, FVG, tmp_path) == 2
+    assert rdb.link_locations(run, FVG, tmp_path) == 0  # already filled
+    stored = rdb.conn.execute("SELECT station_id, location_flag, location_reasons FROM station_performance "
+                              "WHERE performance_run_id = %s ORDER BY station_id", (run,)).fetchall()
+    assert stored == [(1, "likely wrong", "point is in Udine, not Pordenone"),
+                      (2, "confirmed", "on the map under its ID (12 m)"), (3, None, None)]
+    rdb.load_day(pd.DataFrame([_row("2026-10-01", 1)]), run)
+    assert _flat(rdb)["station_flag"].tolist() == ["fine"]  # the flat view is unchanged
+
+
+def test_upgrade_adds_the_location_columns(rdb: brd.RelationalDB) -> None:
+    """A schema written before the location check gets its two columns when opened."""
+    rdb.conn.execute("ALTER TABLE station_performance DROP COLUMN location_flag, DROP COLUMN location_reasons")
+    brd.RelationalDB(rdb.conn, "GO_PN_TS_UD")
+    columns = [r[0] for r in rdb.conn.execute(
+        "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() "
+        "AND table_name = 'station_performance' ORDER BY ordinal_position")]
+    assert columns[-2:] == ["location_flag", "location_reasons"]
+    assert columns == [c["name"] for c in brd.schema_tables()["station_performance"]["columns"]]
+    rdb.add_run("2026Q3", _run_flags([1]), "table")  # rows still fit
+
+
+def test_location_flags_match_the_schema() -> None:
+    """LOCATION_FLAGS, the YAML's allowed values and the verdicts of src/location_audit.py agree."""
+    column = {c["name"]: c for c in brd.schema_tables()["station_performance"]["columns"]}["location_flag"]
+    assert tuple(v["value"] for v in column["allowed_values"]) == brd.LOCATION_FLAGS
 
 
 def test_run_table(rdb: brd.RelationalDB) -> None:
