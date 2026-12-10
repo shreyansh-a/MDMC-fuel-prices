@@ -19,6 +19,11 @@ the schema contract:
   exists, otherwise computed from the table's own prices with the checks of
   src/station_flags.py (band included, chained quarter to quarter). A day uses
   the run of the quarter before its own (the latest earlier one if missing).
+  The location check of the quarter (location_flag, location_reasons) comes
+  from data/flags/station_locations-YYYYQN-<provinces>.csv: written by
+  `python src/location_audit.py --for-quarter YYYYQN`, or, for the run a day
+  is linked to, by the daily load itself (src/daily_relational_db.py, from the
+  quarter's station details in the database); empty without it.
 
 The view fuel_price_flat rebuilds the flat table (docs/fuel_prices_flagged_metadata.yaml).
 
@@ -88,6 +93,8 @@ SCHEMA_PREFIX = "fuel_prices_relational"
 RESERVED_SCHEMAS = re.compile(r"^(public|information_schema|pg_.*)$")
 PERFORMANCE_COLUMNS = ["flag", "untrustworthy", "held_by_band", "days", "not_updated_share",
                        "implausible_share", "median_age_days"]
+# verdicts of src/location_audit.py (station_performance.location_flag); empty = not checked
+LOCATION_FLAGS = ("confirmed", "likely ok", "check", "likely wrong")
 
 DDL = """
 CREATE TABLE fuel_standard (
@@ -179,6 +186,8 @@ CREATE TABLE station_performance (
     not_updated_share   NUMERIC(4,3) NOT NULL,
     implausible_share   NUMERIC(4,3) NOT NULL,
     median_age_days     DOUBLE PRECISION,
+    location_flag       TEXT CHECK (location_flag IN ('confirmed', 'likely ok', 'check', 'likely wrong')),
+    location_reasons    TEXT,
     PRIMARY KEY (performance_run_id, station_id)
 );
 CREATE TABLE station_day (
@@ -393,6 +402,22 @@ def create_schema(conn: psycopg.Connection, schema: str, metadata: Path = SCHEMA
                                     for r in flags])
 
 
+def upgrade_schema(conn: psycopg.Connection) -> None:
+    """Add to a schema written by an older version the columns added since: the location
+    check of station_performance (location_flag, location_reasons). Nothing if present."""
+    have = {r[0] for r in conn.execute(
+        "SELECT column_name FROM information_schema.columns "
+        "WHERE table_schema = current_schema() AND table_name = 'station_performance'")}
+    if not have or "location_flag" in have:
+        return
+    allowed = ", ".join(f"'{v}'" for v in LOCATION_FLAGS)
+    with conn.transaction():
+        conn.execute(f"ALTER TABLE station_performance "
+                     f"ADD COLUMN location_flag TEXT CHECK (location_flag IN ({allowed})), "
+                     f"ADD COLUMN location_reasons TEXT")
+    log.info("station_performance: location_flag and location_reasons added")
+
+
 def copy_rows(conn: psycopg.Connection, table: str, rows: Iterable[tuple]) -> None:
     """Append rows (every column, in table order) with COPY."""
     with conn.cursor() as cur, cur.copy(
@@ -498,6 +523,23 @@ def performance_from_table(flat: pd.DataFrame, previous: pd.DataFrame | None = N
     return station_flags.score_stations(checked, stations, t, previous)
 
 
+def locations_path(quarter: str, provinces: frozenset[str] | None, flags_dir: Path = FLAGS_DIR) -> Path:
+    """The location check of a quarter written by `python src/location_audit.py --for-quarter`."""
+    return Path(flags_dir) / f"station_locations-{quarter}{station_flags._suffix(provinces)}.csv"
+
+
+def read_locations(quarter: str, provinces: frozenset[str] | None,
+                   flags_dir: Path = FLAGS_DIR) -> pd.DataFrame | None:
+    """(location_flag, location_reasons) of a quarter's stations, indexed by idimpianto,
+    or None without the file. Stations "not checked" are left out."""
+    path = locations_path(quarter, provinces, flags_dir)
+    if not path.exists():
+        return None
+    df = pd.read_csv(path, dtype={"location_flag": str, "location_reasons": str}, keep_default_na=False)
+    df = df[df["location_flag"].isin(LOCATION_FLAGS)]
+    return df.set_index("idimpianto")[["location_flag", "location_reasons"]]
+
+
 # ---------------------------------------------------------------- loader
 
 
@@ -517,6 +559,7 @@ class RelationalDB:
     def __init__(self, conn: psycopg.Connection, scope: str) -> None:
         self.conn = conn
         self.scope = scope
+        upgrade_schema(conn)
         self.fuel_names = {r[0] for r in conn.execute("SELECT fuel_name FROM fuel_name")}
         self.all_flags = {r[0] for r in conn.execute("SELECT qc_flag FROM qc_flag")}
         self.stored = {level: {r[0] for r in conn.execute(
@@ -577,7 +620,8 @@ class RelationalDB:
         f = flags[PERFORMANCE_COLUMNS]
         rows = [(int(sid), r.flag, int(bool(r.untrustworthy)), int(bool(r.held_by_band)), int(r.days),
                  round(float(r.not_updated_share), 3), round(float(r.implausible_share), 3),
-                 None if pd.isna(r.median_age_days) else float(r.median_age_days))
+                 None if pd.isna(r.median_age_days) else float(r.median_age_days),
+                 None, None)  # location_flag, location_reasons: see link_locations
                 for sid, r in zip(f.index, f.itertuples(index=False), strict=True)]
         with self.conn.transaction():
             if existing is None:
@@ -600,6 +644,50 @@ class RelationalDB:
         log.info("run %s (%s): %d stations, %d untrustworthy", quarter, source, len(rows),
                  sum(r[2] for r in rows))
         return run
+
+    def run_quarter(self, run: int) -> str:
+        """The quarter a run rates."""
+        return self.conn.execute("SELECT quarter FROM performance_run WHERE performance_run_id = %s",
+                                 (run,)).fetchone()[0]
+
+    def link_locations(self, run: int, provinces: frozenset[str] | None, flags_dir: Path = FLAGS_DIR) -> int:
+        """Make location_flag and location_reasons of a run's stations those of the location
+        check of its quarter (read_locations): rows that differ are updated, stations not in
+        the file emptied. Return the rows changed; 0 without the file (nothing is changed).
+        Cheap enough to call on every load: a run gets its locations whenever the file
+        appears or is written again, even after the run was stored."""
+        locations = read_locations(self.run_quarter(run), provinces, flags_dir)
+        if locations is None:
+            return 0
+        rows = [(r.location_flag, r.location_reasons or None, run, int(sid))
+                for sid, r in zip(locations.index, locations.itertuples(index=False), strict=True)]
+        with self.conn.transaction(), self.conn.cursor() as cur:
+            cur.executemany("UPDATE station_performance SET location_flag = %s, location_reasons = %s "
+                            "WHERE performance_run_id = %s AND station_id = %s "
+                            "AND (location_flag, location_reasons) IS DISTINCT FROM (%s, %s)",
+                            [(*r, r[0], r[1]) for r in rows])
+            changed = cur.rowcount
+            cur.execute("UPDATE station_performance SET location_flag = NULL, location_reasons = NULL "
+                        "WHERE performance_run_id = %s AND location_flag IS NOT NULL "
+                        "AND NOT station_id = ANY(%s)", (run, [r[3] for r in rows]))
+            changed += cur.rowcount
+        if changed:
+            log.info("run %s: location check of %d stations updated", run, changed)
+        return changed
+
+    def quarter_registry(self, quarter: str) -> pd.DataFrame:
+        """The station details in force on the days of `quarter` (e.g. "2026Q3"): one row per
+        station and version, with the first and last day it was used (first_day, last_day).
+        The registry records the location check compares (location_audit.registry_tables)."""
+        return read_sql(self.conn, f"""
+            SELECT sd.station_id, {', '.join(f'sv.{c}' for c in TRACKED)},
+                   min(sd.extraction_date) AS first_day, max(sd.extraction_date) AS last_day
+            FROM station_day sd
+            JOIN daily_detail dd ON dd.extraction_date = sd.extraction_date
+            JOIN station_version sv ON sv.station_version_id = sd.station_version_id
+            WHERE dd.quarter = %s
+            GROUP BY sd.station_id, sv.station_version_id
+            ORDER BY sd.station_id, first_day""", (quarter,))
 
     def run_table(self, run: int) -> tuple[str, pd.DataFrame]:
         """(quarter, flags) of a run, the flags as src/station_flags.py writes them
@@ -867,7 +955,7 @@ def _load_files(conn: psycopg.Connection, files: list[Path], provinces: frozense
                 prev_label = station_flags.quarter_label(*previous_quarter(*_parse_label(label)))
                 band = previous[1] if previous and previous[0] == prev_label else None
                 flags, source = quarter_flags(qdf, label, provinces, flags_dir, band)
-                rdb.add_run(label, flags, source)
+                rdb.link_locations(rdb.add_run(label, flags, source), provinces, flags_dir)
                 previous = (label, flags)
                 if not qdf["source_prices"].str.startswith("live:").any():
                     rdb.record_archive_load(label)  # else src/catchup_relational.py loads its archive

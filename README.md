@@ -9,6 +9,58 @@ trusted, loads them into a database and serves them through an API and a map.
 It started with Friuli Venezia Giulia (provinces GO, PN, TS, UD) and can be run
 for all of Italy.
 
+![The map: stations of Friuli Venezia Giulia coloured by price, cheapest listed first](docs/map_screenshot.jpg)
+
+## Run the web app
+
+You need **Git** and **Docker** (with Docker Compose).
+
+1. **Get the code**
+
+   ```
+   git clone https://github.com/shreyansh-a/MDMC-fuel-prices.git
+   cd MDMC-fuel-prices
+   ```
+
+2. **Create the settings file**
+
+   ```
+   cp deploy/.env.example deploy/.env
+   ```
+
+   Open `deploy/.env` and replace the two passwords
+   (`POSTGRES_PASSWORD` and `FUEL_PRICES_READER_PASSWORD`).
+
+3. **Start it**
+
+   ```
+   docker compose -f deploy/compose.yaml up -d --build
+   ```
+
+4. **Wait for the first data load**
+
+   ```
+   docker compose -f deploy/compose.yaml logs -f worker
+   ```
+
+   The first start downloads the price history (a few minutes) and the road
+   map used by **Best stations nearby** (about 10 minutes). Press `Ctrl+C` to
+   stop watching (the app keeps running).
+
+5. **Open the map** at <http://127.0.0.1:8000/>
+
+   Prices are updated every day without you doing anything.
+
+## Stop it
+
+```
+docker compose -f deploy/compose.yaml down
+```
+
+The data is kept: step 3 starts it again.
+
+More details (all settings, health checks, reset): [docs/server.md](docs/server.md).
+
 ## What it does
 
 ```
@@ -24,8 +76,10 @@ MIMIT open data ──► download ──► clean ──► station flags ─�
   files are never modified.
 - **Rate stations**: flag stations whose prices have not been updated for more than
   7 days, or are implausibly far from nearby stations.
+- **Check locations**: flag stations whose registered coordinates look wrong.
 - **Store and serve**: a normalized PostgreSQL database, updated every day by a
-  worker, with a read-only JSON API and a map to search prices by day, fuel and place.
+  worker, with a read-only JSON API, a map to search prices by day, fuel and place,
+  and monthly price trends by province.
 - **Analyse**: notebooks on price levels, anomalies and how often stations update.
 
 ## Some findings (FVG)
@@ -37,9 +91,9 @@ MIMIT open data ──► download ──► clean ──► station flags ─�
   2.4; only 3% report every day
   ([update_frequency.ipynb](visualization/update_frequency.ipynb)).
 
-## Quick start
+## Work with the data
 
-Python 3.12 or newer, with the packages in [requirements.txt](requirements.txt):
+Without Docker: Python 3.12 or newer, with the packages in [requirements.txt](requirements.txt):
 
 ```
 pip install -r requirements.txt
@@ -54,17 +108,6 @@ python src/daily_pipeline.py                      # latest day, cleaned and flag
 python src/station_flags.py --fvg                 # station flags, last two quarters
 python -m pytest                                  # tests
 ```
-
-Run the server (database, daily update worker, API and map) with Docker:
-
-```
-cp deploy/.env.example deploy/.env                # set the two passwords
-docker compose -f deploy/compose.yaml up -d --build
-```
-
-The map is then at http://127.0.0.1:8000/ and the API at http://127.0.0.1:8000/api/.
-On first start the worker loads the history, which takes a while; see
-[docs/server.md](docs/server.md).
 
 ## Repository layout
 

@@ -96,8 +96,9 @@ files (e.g. `-GO_PN_TS_UD`):
 
 | File | One row per | Columns |
 |---|---|---|
-| `station_flags-YYYYQN.csv` | station with prices in the quarter | `idimpianto`, `quarter`, `days`, `not_updated_share`, `implausible_share`, `median_age_days`, `flag`, `untrustworthy`, `held_by_band`, station details (`Nome Impianto`, `Bandiera`, `Tipo Impianto`, `Comune`, `Provincia`) |
+| `station_flags-YYYYQN.csv` | station with prices in the quarter | `idimpianto`, `quarter`, `days`, `not_updated_share`, `implausible_share`, `median_age_days`, `flag`, `untrustworthy`, `held_by_band`, station details (`Nome Impianto`, `Bandiera`, `Tipo Impianto`, `Comune`, `Provincia`), `location_flag` (last; see [Location flag](#location-flag)) |
 | `station_flag_transitions-YYYYQN_YYYYQN.csv` | station present in either quarter | `flag`, `days` and shares with `_before` / `_after`, `transition`, `same_problem`, station details |
+| `station_locations-YYYYQN-<provinces>.csv` | station of the quarter | `idimpianto`, `location_flag`, `location_reasons`, `quarter`. Written by `src/location_audit.py --for-quarter`, read by this script |
 
 ## Thresholds
 
@@ -124,6 +125,58 @@ options.
 | persistence | 93% |
 | coverage | 82% |
 | same problem | 100% |
+
+## Location flag
+
+The last column of the flags file, `location_flag`, says whether the
+station's **registered coordinates** look right. It is computed separately,
+because its checks need web requests:
+
+```
+python src/location_audit.py --for-quarter 2026Q3      # writes data/flags/station_locations-2026Q3-GO_PN_TS_UD.csv
+python src/station_flags.py --quarters 2026Q3 --fvg    # reads it into location_flag
+```
+
+[`src/location_audit.py`](../src/location_audit.py) checks each station of the
+quarter: the coordinates alone (missing, swapped, outside FVG, the same point
+as another station), the quarter's registry records (coordinates that moved, a
+former station ID at the same address), OpenStreetMap (the station mapped
+under its MIMIT ID, a station of the same brand at the point) and the town at
+the point. Nothing is corrected by hand: a station whose point is likely
+wrong stays `likely wrong`, with the reasons (e.g. "point is in Udine, not
+Pordenone") in `location_reasons`.
+
+| `location_flag` | Meaning |
+|---|---|
+| confirmed | on OpenStreetMap under its MIMIT ID (or a former ID) within 150 m |
+| likely ok | a station of the same brand is mapped within 150 m, in the registered town |
+| check | not enough evidence either way (e.g. not on OpenStreetMap) |
+| likely wrong | strong evidence the point is wrong (another town, the station mapped far away, ...) |
+| not checked | no location file for the quarter, or the station is not in it |
+
+It is **independent of `flag` and `untrustworthy`**: a station with wrong
+coordinates can still publish trustworthy prices, and the other way round.
+The daily pipeline (`src/daily_pipeline.py`) does not carry it into the daily
+table yet.
+
+The relational database stores it in `station_performance.location_flag` and
+`location_reasons`, read straight from the `station_locations-YYYYQN-<provinces>.csv` file.
+
+**Updated quarterly, automatically**, like the station flags: when the daily
+load ([`daily_relational_db.py`](../src/daily_relational_db.py), run by the
+server worker) links a day to a quarter's run and `data/flags/` has no
+`station_locations` file for that quarter, it runs the location check itself:
+the quarter's stations, with the addresses and coordinates the database kept
+for them, against OpenStreetMap (about 10 minutes the first time, one request a
+second; answers cached in `data/location_audit/`). In practice this happens on
+the first load of each quarter, for the quarter just finished. The file is then
+copied into the database at every load, so writing it again (for example with
+`location_audit.py --for-quarter`) updates the map the next day. A failed check
+(OpenStreetMap unreachable) is logged and tried again at the next load; the
+prices are loaded either way. `--refresh-flags` redoes the check. FVG only.
+
+The map marks the stations whose point is likely wrong, with the reason, and
+leaves none out ([`map.md`](map.md#station-locations)).
 
 ## Limitations
 

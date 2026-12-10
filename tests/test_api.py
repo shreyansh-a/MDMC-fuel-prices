@@ -106,14 +106,20 @@ def test_models_match_the_schema_contract() -> None:
 
 def test_price_range_matches_the_pipeline() -> None:
     import build_fuel_db
+    from prices import insights
 
     assert queries.PRICE_RANGE == tuple(build_fuel_db.PRICE_RANGE)
+    assert insights.STALE_DAYS == build_fuel_db.STALE.days
+    assert (insights.LAT_MIN, insights.LAT_MAX, insights.LON_MIN, insights.LON_MAX) == build_fuel_db.ITALY_BBOX
 
 
 def test_health_dates_fuels(db: dict, client: Client) -> None:
     assert _get(client, "/api/health") == {"status": "ok", "latest_day": LAST}
     dates = _get(client, "/api/dates")
     assert (dates["count"], dates["first"], dates["last"]) == (7, "2015-03-25", LAST)
+    # the map's default day: asked again on every load, so a newly loaded day shows at once
+    assert client.get("/api/dates")["Cache-Control"] == "no-cache"
+    assert "max-age=300" in client.get("/api/fuels")["Cache-Control"]
     fuels = _get(client, "/api/fuels")
     assert {f["code"] for f in fuels["fuels"]} >= {"E5", "B7", "LPG", "CNG"}
     assert fuels["classes"] == ["diesel", "lpg", "natural_gas", "petrol"]
@@ -130,8 +136,10 @@ def test_prices_of_a_day(db: dict, client: Client) -> None:
     lon, lat = feature["geometry"]["coordinates"]
     assert 12 < lon < 14.5 and 45.5 < lat < 47
     by_id = {f["id"]: f["properties"] for f in data["features"]}
-    assert by_id[db["bad"]]["rating"] == {"flag": "not updated", "untrustworthy": True}
-    assert by_id[db["good"]]["rating"] == {"flag": "fine", "untrustworthy": False}
+    assert by_id[db["bad"]]["rating"] == {"flag": "not updated", "untrustworthy": True, "location": None,
+                                             "location_reasons": None}
+    assert by_id[db["good"]]["rating"] == {"flag": "fine", "untrustworthy": False, "location": None,
+                                              "location_reasons": None}
     other = next(i for i in by_id if i not in (db["bad"], db["good"]))
     assert by_id[other]["rating"]["flag"] == "absent"
     e5 = data["stats"]["by_fuel"]["E5"]
@@ -188,7 +196,8 @@ def test_missing_day_and_method(db: dict, client: Client) -> None:
 def test_station(db: dict, client: Client) -> None:
     data = _get(client, f"/api/stations/{db['bad']}", date=LAST)
     assert data["details"]["latitude"] is not None and data["details"]["valid_from"] <= LAST
-    assert data["rating"] == {"flag": "not updated", "untrustworthy": True, "quarter": "2014Q4"}
+    assert data["rating"] == {"flag": "not updated", "untrustworthy": True, "quarter": "2014Q4",
+                              "location": None, "location_reasons": None}
     assert data["prices"] and all(isinstance(p["qc_flags"], list) for p in data["prices"])
     assert data["first_seen"] == "2015-03-25"
     _get(client, "/api/stations/999999999", 404)
@@ -242,8 +251,13 @@ def test_map_page_files(client: Client) -> None:
     import re
 
     page = client.get("/").content.decode()
-    for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', page):
+    trends = client.get("/insights").content.decode()
+    for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', page + trends):
         assert client.get(path).status_code == 200, path
+    assert re.search(r'src="/ui/insights\.js\?v=[0-9a-f]{12}"', trends)
+    # a new app.js or app.css gets a new link, so no browser runs a stale copy from its cache
+    assert re.search(r'src="/ui/app\.js\?v=[0-9a-f]{12}"', page)
+    assert re.search(r'href="/ui/app\.css\?v=[0-9a-f]{12}"', page)
     # Django refuses a path out of the folder (SuspiciousFileOperation: 400 to the client)
     outside = Client(raise_request_exception=False)
     for path in ["/ui/../ui.py", "/ui/%2e%2e/ui.py", "/ui/../../fuelapi/settings.py", "/ui/missing.js"]:
@@ -322,6 +336,47 @@ def test_optimal_leaves_out_the_placeholder(db: dict, client: Client, road_grid:
     lat, lon = road_grid
     data = _get(client, "/api/optimal", lat=lat, lon=lon, radius_km=25)
     assert all(s["price"] < 9 for s in data["stations"])
+
+
+def test_location_check(db: dict, client: Client, road_grid: tuple[float, float]) -> None:
+    """A station whose location is likely wrong is marked, with the reason, in /api/prices,
+    /api/stations and /api/optimal, and still ranked by /api/optimal."""
+    lat, lon = road_grid
+    query = {"lat": lat + 0.01, "lon": lon, "radius_km": 5, "fuel": "diesel", "service": "self"}
+    before = _get(client, "/api/optimal", **query)
+    best = before["best"]
+    conn = db["conn"]
+    run = conn.execute("SELECT performance_run_id FROM daily_detail WHERE extraction_date = %s",
+                       (LAST,)).fetchone()[0]
+    rated = conn.execute("SELECT 1 FROM station_performance WHERE performance_run_id = %s AND station_id = %s",
+                         (run, best)).fetchone()
+    if rated:
+        conn.execute("UPDATE station_performance SET location_flag = 'likely wrong', location_reasons = %s "
+                     "WHERE performance_run_id = %s AND station_id = %s", ("point is in Udine", run, best))
+    else:
+        conn.execute("INSERT INTO station_performance VALUES (%s, %s, 'fine', 0, 0, 90, 0, 0, 1, "
+                     "'likely wrong', %s)", (run, best, "point is in Udine"))
+    try:
+        after = _get(client, "/api/optimal", **query)
+        assert after["count"] == before["count"] and after["best"] == best  # nothing left out
+        rating = after["stations"][0]["rating"]
+        assert rating["location"] == "likely wrong" and rating["location_reasons"] == "point is in Udine"
+        assert all(s["rating"] is None or s["rating"]["location"] is None for s in after["stations"][1:])
+        near = _get(client, "/api/prices", **query)
+        rating = next(f for f in near["features"] if f["id"] == best)["properties"]["rating"]
+        assert rating["location"] == "likely wrong" and rating["location_reasons"] == "point is in Udine"
+        station = _get(client, f"/api/stations/{best}", date=LAST)
+        assert station["rating"]["location"] == "likely wrong"
+        assert station["rating"]["location_reasons"] == "point is in Udine"
+        other = _get(client, f"/api/stations/{db['good']}", date=LAST)
+        assert other["rating"]["location"] is None and other["rating"]["location_reasons"] is None
+    finally:
+        if rated:
+            conn.execute("UPDATE station_performance SET location_flag = NULL, location_reasons = NULL "
+                         "WHERE performance_run_id = %s AND station_id = %s", (run, best))
+        else:
+            conn.execute("DELETE FROM station_performance WHERE performance_run_id = %s AND station_id = %s",
+                         (run, best))
 
 
 @pytest.mark.parametrize("params", [
@@ -447,3 +502,51 @@ def test_geocode_service_down(client: Client, monkeypatch: pytest.MonkeyPatch) -
     assert "not available" in _get(client, "/api/geocode", 503, q="trieste")["error"]  # paused: not asked
     geocode._cached_search.cache_clear()
     assert "not available" in _get(client, "/api/geocode", 503, q="udine", final="true")["error"]
+
+
+def test_insights(db: dict, client: Client) -> None:
+    """Monthly prices by province as deploy/price_trend_plots/app.R: a price once per report (its
+    last extraction), none with a quality flag (the view price_qc_flag_all), each station once."""
+    import time
+
+    deadline = time.monotonic() + 60
+    while (response := client.get("/api/insights")).status_code == 503:  # the first read, in the background
+        assert response["Retry-After"] and time.monotonic() < deadline
+        time.sleep(0.2)
+    data = _get(client, "/api/insights", level="class", fuel="diesel", service="self")
+    assert (data["unit"], data["station_type"]) == ("EUR/l", None)
+    assert len(data["events"]) == 11 and "Altro" in data["station_types"]
+
+    raw = pd.read_sql_query("""
+        SELECT fp.extraction_date, fp.station_id, fp.fuel_name, fp.self_service, fp.price::float AS price,
+            fp.price_reported_at, sv.province, (a.qc_flag IS NOT NULL) AS flagged
+        FROM fuel_price fp
+        JOIN fuel_name fn ON fn.fuel_name = fp.fuel_name
+        JOIN fuel_standard fs ON fs.fuel_standard_name = fn.fuel_standard_name
+        JOIN station_day sd ON sd.extraction_date = fp.extraction_date AND sd.station_id = fp.station_id
+        JOIN station_version sv ON sv.station_version_id = sd.station_version_id
+        LEFT JOIN (SELECT DISTINCT extraction_date, station_id, fuel_name, self_service, 'x' AS qc_flag
+                   FROM price_qc_flag_all) a
+            ON (a.extraction_date, a.station_id, a.fuel_name, a.self_service)
+             = (fp.extraction_date, fp.station_id, fp.fuel_name, fp.self_service)
+        WHERE fs.fuel_class = 'diesel' AND fp.self_service = 1 AND fp.price_reported_at IS NOT NULL""",
+                            db["conn"])
+    reports = (raw.sort_values("extraction_date")
+               .drop_duplicates(["station_id", "fuel_name", "self_service", "price_reported_at"], keep="last"))
+    reports = reports[~reports["flagged"]].assign(month=lambda d: d["price_reported_at"].dt.strftime("%Y-%m"))
+    assert len(reports) < len(raw)  # repeated reports and the placeholder are left out
+    stations = reports.groupby(["province", "month", "station_id"])["price"].mean().reset_index()
+    expected = {(r.province, r.month): r for r in stations.groupby(["province", "month"])["price"]
+                .agg(mean="mean", q25=lambda p: p.quantile(0.25), stations="size").reset_index().itertuples()}
+    got = {(p, r["month"]): r for p, rows in data["provinces"].items() for r in rows}
+    assert got.keys() == expected.keys()
+    for key, r in got.items():
+        assert r["mean"] == pytest.approx(expected[key].mean, abs=1e-4), key
+        assert r["q25"] == pytest.approx(expected[key].q25, abs=1e-4), key
+        assert r["stations"] == expected[key].stations, key
+
+    standard = _get(client, "/api/insights", level="standard", fuel="LPG")
+    assert standard["fuel"] == "LPG" and standard["provinces"]
+    for params in [{"level": "any"}, {"level": "class", "fuel": "B7"}, {"fuel": "petrol", "station_type": "no"},
+                   {"service": "both"}]:
+        _get(client, "/api/insights", 400, **params)

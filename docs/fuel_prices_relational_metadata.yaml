@@ -1151,6 +1151,43 @@ tables:
           it: Mediana, sui giorni del trimestre, dei giorni trascorsi da dtComu alle 08:00.
           en: Median over the quarter's days of the days elapsed from dtComu to 08:00.
 
+      - name:      location_flag
+        label:     {it: Posizione, en: Location check}
+        dtype:     category
+        sql_type:  TEXT
+        role:      quality
+        nullable:  true
+        source:    "location_flag (data/flags/station_locations-YYYYQN-<province>.csv)"
+        allowed_values:
+          - {value: confirmed,          it: Confermata,               en: on OpenStreetMap under its MIMIT ID (or a former ID) within 150 m}
+          - {value: likely ok,          it: Probabilmente corretta,   en: a station of the same brand is mapped within 150 m, in the registered town}
+          - {value: check,              it: Da verificare,            en: not enough evidence either way (e.g. not on OpenStreetMap)}
+          - {value: likely wrong,       it: Probabilmente errata,     en: strong evidence the point is wrong (another town, the station mapped far away, ...)}
+        description:
+          it: >-
+            Verifica delle coordinate registrate dell'impianto nel trimestre
+            (src/location_audit.py, docs/station_flags.md). Vuoto = non verificata.
+            Nessuna correzione a mano: un punto probabilmente errato resta "likely wrong",
+            con i motivi in location_reasons.
+            Indipendente da flag: un impianto può avere prezzi affidabili e coordinate errate.
+          en: >-
+            Check of the station's registered coordinates in the quarter
+            (src/location_audit.py, docs/station_flags.md). Empty = not checked.
+            Nothing is corrected by hand: a likely wrong point stays "likely wrong", with the
+            reasons in location_reasons.
+            Independent of flag: a station can have reliable prices and a wrong point.
+
+      - name:      location_reasons
+        label:     {it: Motivi posizione, en: Location reasons}
+        dtype:     string
+        sql_type:  TEXT
+        role:      text
+        nullable:  true
+        source:    "location_reasons (data/flags/station_locations-YYYYQN-<province>.csv)"
+        description:
+          it: Cosa ha portato a location_flag, in breve (es. "point is in Udine, not Pordenone").
+          en: What led to location_flag, in short (e.g. "point is in Udine, not Pordenone").
+
   ###################################################################### station_day
 
   - name: station_day

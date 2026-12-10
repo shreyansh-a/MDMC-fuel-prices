@@ -193,6 +193,8 @@ A station with no prices in the quarter has no row (the flat table's `absent`).
 | `not_updated_share` | decimal 0–1 | no | Share of days with a price older than `stale_days` at 08:00 |
 | `implausible_share` | decimal 0–1 | no | Share of days with a price outside the plausible range or further than `far_from_peers` from the peer median |
 | `median_age_days` | float | yes | Median days from `dtComu` to 08:00 |
+| `location_flag` | category | yes | Are the registered coordinates right? `confirmed`, `likely ok`, `check`, `likely wrong` (nothing corrected by hand); empty = not checked. From `data/flags/station_locations-YYYYQN-<provinces>.csv` ([`station_flags.md`](station_flags.md#location-flag)) |
+| `location_reasons` | text | yes | What led to `location_flag`, e.g. "point is in Udine, not Pordenone" |
 
 ## `station_day`
 
